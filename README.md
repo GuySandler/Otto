@@ -386,6 +386,7 @@ otto/
 tts/
   server.py          local Qwen3-TTS streaming service (GPU 1)
 web/                 the whole front end (no build step): app, login, dashboard
+android/             native Android + Android Auto client (see android/README.md)
 config/              app.yaml + personalities/
 docs/PROTOCOL.md     exact wire protocol
 scripts/             run_all.sh, run_tts.sh, google_auth.py, smoke_test.py
