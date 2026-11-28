@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="otto_bg">#0b0e13</color>
+    <color name="otto_surface">#121721</color>
+    <color name="otto_accent">#e8e35f</color>
+    <color name="ic_launcher_background">#0b0e13</color>
+</resources>

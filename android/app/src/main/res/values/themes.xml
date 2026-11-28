@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark, no action bar; Compose draws everything. -->
+    <style name="Theme.Otto" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/otto_bg</item>
+        <item name="android:statusBarColor">@color/otto_bg</item>
+        <item name="android:navigationBarColor">@color/otto_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

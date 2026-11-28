@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Declares the app's Android Auto capability. "media" makes Otto show up as a
+     media source in the car; the mic keeps listening from the phone. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

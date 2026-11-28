@@ -15,3 +15,13 @@ data/
 .DS_Store
 node_modules/
 *.egg-info/
+
+# Android
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+android/*.iml
+android/.kotlin/
+android/captures/
