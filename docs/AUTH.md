@@ -65,8 +65,13 @@ server; every user then consents with their own Google account.
    come back to `/?connected=google`. The account email appears on the card.
 6. The Gmail and Calendar tools now appear for *that* user only.
 
-Scopes requested: `gmail.modify`, `gmail.send`, `calendar.events`,
-`userinfo.email`. Only the scopes the tools actually need — nothing else.
+Scopes requested (`config/app.yaml → google.scopes`, the single source of truth):
+`gmail.readonly`, `gmail.compose`, `gmail.modify`, `calendar.events`,
+`calendar.events.readonly`, `calendar.events.freebusy`,
+`calendar.calendarlist.readonly`, `userinfo.email`, `userinfo.profile`,
+`contacts.readonly` — only what the tools actually need.
+`gmail.send` is deliberately **not** requested (Google's MCP server has no send tool, so Otto
+drafts and you press send); add it there if you want the opt-in `gmail_send` REST tool.
 
 **Disconnect** (Settings → Connections → Disconnect) deletes the stored token; the
 tools disappear from that user's toolbelt immediately. Revoking access at

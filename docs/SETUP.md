@@ -1,16 +1,19 @@
-# Running Otto yourself
+# Setup — run Otto yourself
 
-Everything you need to get Otto listening on your own machine, from a fresh clone.
-The short version is three commands; the rest of this page is the details and the ways it can go
-wrong.
+From a fresh clone to Otto answering out loud, on one machine. Every step is a script; the plain
+commands are shown too, in case you prefer to do it by hand.
 
 ```bash
-make setup          # python env + deps            (~1 min)
-make env            # create .env, then add LUNAROUTE_API_KEY
-make dev            # text + tools + browser UI on http://127.0.0.1:8800
+git clone https://github.com/GuySandler/Otto.git && cd Otto
+./scripts/setup.sh     # both envs + deps + .env      (~1 min, + ~7 GB for the voice env)
+./scripts/start.sh     # voice :8801 + server :8800  →  http://127.0.0.1:8800
 ```
 
-Add the local GPU voice with `make setup-tts` (or `make setup-all` to do both up front).
+Add your **`LUNAROUTE_API_KEY`** to `.env` when setup asks for it. That is the only required
+configuration. Open the URL, **Create account**, allow the microphone, and talk.
+
+No CUDA GPU? `./scripts/setup.sh --cpu && ./scripts/start.sh --mock` — a synthetic voice, no torch,
+no model download. Just want text? `./scripts/start.sh --text-only`.
 
 ---
 
@@ -18,90 +21,110 @@ Add the local GPU voice with `make setup-tts` (or `make setup-all` to do both up
 
 | | Needed for | Notes |
 |---|---|---|
-| **Python 3.11+** (3.12 recommended) | the server | `make setup` pins the venvs to 3.12; if you don't have it, `uv` downloads it for you |
-| **[uv](https://docs.astral.sh/uv/getting-started/installation/)** | creating the venvs | `make setup` / `make setup-tts` use it. Plain `pip` works too (see below) |
-| **A [Lunaroute](https://gw.lunaroute.com) API key** | speech-to-text + the model | `LUNAROUTE_API_KEY` in `.env`. Without it the server runs, but nothing answers |
-| **A browser with mic access** | talking to it | Chrome/Edge/Safari on `localhost` or over HTTPS |
-| *Optional:* **CUDA GPU** | the local voice | Chatterbox/Qwen3-TTS run locally, no cloud TTS. No GPU? See [without a GPU](#5-without-a-gpu) |
-| *Optional:* **ffmpeg** | `scripts/voice_check.py` | auditions a voice: synth → transcribe → score |
-| *Optional:* **Google Cloud project** | Gmail + Calendar tools | one OAuth client, see [docs/AUTH.md](AUTH.md) |
-| *Optional:* **Slack app** | Slack tools | a bot token with the scopes listed in `.env.example` |
-| *Optional:* **JDK 17+** and Android SDK | the Android app | see [android/README.md](../android/README.md) |
+| **Python 3.11+** (3.12 recommended) | the server | `setup.sh` creates the venvs with `uv` (which can also download 3.12) or with `python -m venv` |
+| **[uv](https://docs.astral.sh/uv/getting-started/installation/)** — optional | faster installs | falls back to `pip` automatically |
+| **A [Lunaroute](https://gw.lunaroute.com) API key** | speech-to-text + the model | without it the server runs but nothing answers (`/api/health` shows `lunaroute.configured:false`) |
+| **A browser with microphone access** | talking to it | mic works on `localhost` or over HTTPS |
+| *Optional:* **CUDA GPU** | the local voice | `./scripts/setup.sh --cpu` skips torch entirely |
+| *Optional:* **ffmpeg** | `scripts/voice_check.py` only | audition a voice: synth → transcribe → score |
+| *Optional:* **Google Cloud project** | Gmail + Calendar tools | [AUTH.md](AUTH.md) / [MCP.md](MCP.md) |
+| *Optional:* **Slack app** | Slack tools | bot token with the scopes from `.env.example` |
+| *Optional:* **JDK 17+** | the Android app | [android/README.md](../android/README.md) |
 
-Check your machine with:
+`./scripts/doctor.sh` reports the state of all of the above and installs nothing:
 
-```bash
-make doctor
+```
+  ok    python3 3.12.14 (/usr/bin/python3)
+  ok    uv 0.12.9
+  ok    app env (.venv) has the dependencies
+  ok    voice env (tts/.venv/bin/python)
+  ok    torch sees a CUDA GPU (NVIDIA GeForce RTX 5060 Ti)
+  ok    LUNAROUTE_API_KEY is set
+  ok    port 8800 free
+  ok    port 8801 free
 ```
 
-It prints the python/uv/ffmpeg/GPU/.env state and tells you which step is missing.
+It exits non-zero only for blocking problems, so it is safe to use in scripts.
 
 ## 2. Install
 
 ```bash
-git clone https://github.com/GuySandler/Otto.git && cd Otto
-make setup        # .venv + ".[dev]"  — fast, no torch, no GPU needed
-make setup-tts    # tts/.venv + chatterbox/qwen + cu128 torch  (~7 GB, only for the local voice)
+./scripts/setup.sh              # app env + .env + GPU voice env (~7 GB)
+./scripts/setup.sh --no-tts     # app env only  → text-only mode, tools, tests
+./scripts/setup.sh --cpu        # app env + mock voice env (no torch, no GPU)
+./scripts/setup.sh --tts-only   # just the voice env
+./scripts/setup.sh --force      # rebuild the envs from scratch
 ```
 
-`make setup` is enough for the web UI, the model, the tools and the tests. The voice is the only
-thing that needs the second env.
+It is idempotent: re-running it skips what is already installed. What it creates:
 
-Without `uv`:
+| | |
+|---|---|
+| `.venv/` | the server, web UI, tools and tests (`pip install -e ".[dev]"`) |
+| `tts/.venv/` | the voice service (`tts/requirements.txt`: torch cu128, chatterbox, faster-qwen3-tts) |
+| `.env` | copied from `.env.example`, never overwritten |
+
+By hand:
 
 ```bash
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-python3.12 -m venv tts/.venv && tts/.venv/bin/pip install -r tts/requirements.txt
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+uv venv --python 3.12 tts/.venv && uv pip install --python tts/.venv/bin/python -r tts/requirements.txt
+cp .env.example .env && mkdir -p secrets data
 ```
 
-> The TTS deps pin `torch==2.9.1+cu128` because 50-series/Blackwell cards have no kernels in the
-> default PyPI wheels. On an older card or CPU, install a torch build that matches your driver
-> instead — the service only needs `torch`, `torchaudio`, `chatterbox-tts` and their deps.
+> The voice env pins `torch==2.9.1+cu128` because 50-series/Blackwell cards have no kernels in the
+> default PyPI wheels. On an older card install a torch build that matches your driver — the service
+> needs `torch`, `torchaudio`, `chatterbox-tts` and their deps, nothing else.
 
 ## 3. Configure
 
 ```bash
-make env          # cp .env.example .env  (skipped if .env exists)
-$EDITOR .env      # at minimum: LUNAROUTE_API_KEY=...
+# .env — the only required line
+LUNAROUTE_API_KEY=lr-...
 ```
 
-That is the whole required configuration. The rest of `.env` is optional:
+Everything else in `.env` is optional; `config/app.yaml` holds the behaviour knobs (model list,
+timeouts, VAD, chunk sizes, speech rules) and is fully commented.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LUNAROUTE_API_KEY` | – | **required**: STT + chat models |
 | `LUNAROUTE_BASE_URL` | `https://gw.lunaroute.com/v1` | any OpenAI-compatible gateway |
-| `OTTO_STT_MODEL` | `whisper-large-v3` | transcription model (`parakeet-tdt-0.6b-v3` = fallback) |
+| `OTTO_STT_MODEL` | `whisper-large-v3` | transcription model (`parakeet-tdt-0.6b-v3` = fallback, see `config/app.yaml`) |
 | `OTTO_LLM_MODEL` | `deepseek-4.1-flash` | default model (switchable in the UI) |
-| `OTTO_TTS_ENABLED` | `true` | `false` → text-only mode, no voice service needed |
+| `OTTO_TTS_ENABLED` | `true` | `false` → text-only, no voice service needed |
 | `OTTO_TTS_URL` | `http://127.0.0.1:8801` | where the voice service listens |
 | `OTTO_TTS_BACKEND` | `chatterbox` | `chatterbox` (cloning, `voices/*.wav`) or `qwen` (streaming) |
 | `OTTO_TTS_GPU` | `1` | `CUDA_VISIBLE_DEVICES` for the voice service |
-| `OTTO_HOST` / `OTTO_PORT` | `127.0.0.1` / `8800` | where the server listens |
+| `OTTO_HOST` / `OTTO_PORT` | `127.0.0.1` / `8800` | where the server listens (`0.0.0.0` → LAN, for the phone) |
 | `OTTO_PUBLIC_URL` | `http://127.0.0.1:8800` | base URL for links + the Google redirect URI |
 | `OTTO_DB_PATH` | `data/otto.db` | users, sessions, per-user connection tokens |
 | `GOOGLE_CLIENT_SECRETS` | `secrets/google_client.json` | the one OAuth client users connect with |
 | `GOOGLE_ANDROID_CLIENT_ID` | – | only for the Android app's Google sign-in |
 | `SLACK_BOT_TOKEN` | – | server-wide Slack fallback (users can paste their own) |
 
-Behaviour (timeouts, VAD, chunking, model list, persona rules) lives in `config/app.yaml`,
-not in `.env`. Every key there is commented.
+Real environment variables win over `.env`, so `OTTO_PORT=9000 ./scripts/start.sh` works. One
+exception worth knowing: once the UI has saved a choice, `data/config.json` (model, voice,
+personality, toggles — the *Settings* sheet) outranks both, because the session reads that file.
+Delete it, or change the setting in the UI, if an env var seems to be ignored.
 
 ## 4. Run
 
 ```bash
-make dev          # voice on :8801 + server on :8800, one terminal, Ctrl-C stops both
+./scripts/start.sh                  # voice + server, one terminal, Ctrl-C stops both
+./scripts/start.sh --no-browser     # do not open a browser
+./scripts/start.sh --reload         # restart the server when code changes
+./scripts/start.sh --host 0.0.0.0   # reachable from the LAN (phone app)
+./scripts/start.sh --text-only      # no voice service
+./scripts/start.sh --mock           # synthetic voice, no GPU
 ```
 
-Then open **http://127.0.0.1:8800**, click *Create account* (email + password, stored locally in
-`data/otto.db`), allow the microphone, and talk. Press the mic once if the browser blocks audio
-until a user gesture.
-
-Prefer two terminals (the logs are easier to read, and the server reloads on save):
+Logs go to `data/logs/tts.log` and `data/logs/server.log`; the server log is also tailed into the
+terminal. If you would rather run the two services in separate terminals:
 
 ```bash
-make tts          # terminal 1 — voice  :8801
-make server       # terminal 2 — harness :8800  (--reload)
+./scripts/run_tts.sh                                  # terminal 1 — voice :8801
+.venv/bin/python -m uvicorn otto.main:app --port 8800 --reload   # terminal 2 — harness :8800
 ```
 
 Sanity check while it runs:
@@ -111,104 +134,69 @@ curl -s localhost:8800/api/health     # {"ok":true, ..., "tts":{...}, "lunaroute
 curl -s localhost:8801/health         # the voice service
 ```
 
-## 5. Without a GPU
-
-Two ways, both fully usable for UI work and for anything text-only:
-
-```bash
-# 1. text-only: no voice service at all
-OTTO_TTS_ENABLED=false make server
-
-# 2. a synthetic "voice" (a tone, not speech) so the audio path still gets exercised.
-#    Mock mode needs no torch and no GPU, so the app venv can serve it:
-OTTO_TTS_PYTHON=.venv/bin/python OTTO_TTS_MOCK=1 ./scripts/run_tts.sh
-make server
-```
-
-`make tts-mock` uses `tts/.venv` by default (torch included, but never loaded in mock mode); the
-plain `.venv` works too, as shown above, because mock mode only needs `fastapi`, `uvicorn` and
-`numpy`. The real backends do need a CUDA GPU — `make doctor` shows what it finds, and
-`tts/.venv/bin/python -c "import torch; print(torch.cuda.is_available())"` answers it directly.
-
-## 6. Connect Gmail, Calendar and Slack (optional)
+## 5. Connect Google, Calendar and Slack (optional)
 
 Per account, in **Settings → Connections**:
 
 * **Google** — create one OAuth client (Google Cloud Console → enable Gmail API + Calendar API →
   OAuth client ID → ***Web application***, with `${OTTO_PUBLIC_URL}/oauth/google/callback` as an
-  authorized redirect URI) and drop the downloaded JSON in `secrets/google_client.json`. Then
-  users click *Connect Google* and consent themselves, so their mail stays theirs. Click-by-click
-  version: [docs/AUTH.md](AUTH.md).
+  authorized redirect URI) and save the downloaded JSON as `secrets/google_client.json`. Users then
+  click *Connect Google* and consent themselves, so their mail stays theirs. Click-by-click:
+  [AUTH.md](AUTH.md).
 * **Slack** — paste a bot token (`xoxb-…`) with the scopes in `.env.example`, or set
   `SLACK_BOT_TOKEN` server-side. Invite the bot to the channels you care about.
 
-Google tools run on Google's MCP servers by default (`OTTO_MCP_ENABLED`, `OTTO_MCP_MODE`); the
-fallback REST client keeps them working when the MCP endpoint is unavailable. Details:
-[docs/MCP.md](MCP.md).
+Gmail and Calendar run on Google's MCP servers by default (`OTTO_MCP_ENABLED`, `OTTO_MCP_MODE`), with
+a REST fallback when Google's endpoint is down. Details: [MCP.md](MCP.md).
 
-## 7. Phone / Android Auto (optional)
+## 6. Phone / Android Auto (optional)
 
 ```bash
-make android                                     # debug APK in android/app/build/outputs/apk/debug/
+make android                                            # debug APK
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+OTTO_HOST=0.0.0.0 ./scripts/start.sh                    # bound to the LAN
 ```
 
-Start the server with `OTTO_HOST=0.0.0.0` so the phone can reach it, then enter
-`http://<your-lan-ip>:8800` in the app and sign in with the same account. Full build, Android Auto
-and Desktop Head Unit instructions: [android/README.md](../android/README.md).
+Enter `http://<your-lan-ip>:8800` in the app and sign in with the same account. Build, Android Auto
+and Desktop Head Unit details: [android/README.md](../android/README.md).
 
-## 8. Test it
+## 7. Test it
 
 ```bash
-make test        # unit + harness tests, no GPU and no API key required
-make smoke       # end-to-end against a *running* server (health, answer, tool, barge-in)
+./scripts/test.sh                           # whole suite — no GPU, no API key
+./scripts/doctor.sh                         # environment check
+.venv/bin/python scripts/smoke_test.py      # end-to-end against a running server
+.venv/bin/python scripts/voice_check.py --voice Aiden   # audition a voice
 ```
 
-`make smoke` uses `OTTO_SMOKE_EMAIL`/`OTTO_SMOKE_PASSWORD` if set, otherwise it creates and deletes
-a throwaway account. `tests/test_session.py` runs the real harness against fake STT/LLM/TTS, so
-turn-taking, tool loops, confirmations, fillers and barge-in are covered offline.
+`smoke_test.py` signs in with `OTTO_SMOKE_EMAIL`/`OTTO_SMOKE_PASSWORD` if set, otherwise it creates
+and deletes a throwaway account. `tests/test_session.py` drives the real harness against fake
+STT/LLM/TTS, so turn-taking, tools, confirmations, fillers and barge-in are covered offline.
 
-## 9. Where things live
+## 8. Where things live
 
 | Path | What | Safe to delete? |
 |---|---|---|
-| `.venv/`, `tts/.venv/` | the two python envs | yes — `make setup` / `make setup-tts` recreate them |
+| `.venv/`, `tts/.venv/` | the two python envs | yes — `./scripts/setup.sh` recreates them |
 | `.env` | your config and secrets | no — it is git-ignored, keep it |
-| `secrets/` | Google OAuth client + cached token | `secrets/google_token.json` yes (forces re-consent) |
+| `secrets/` | Google OAuth client + cached token (`setup.sh` creates the directory) | `secrets/google_token.json` yes (forces re-consent) |
 | `data/otto.db` | accounts, sessions, per-user tokens | yes — deleting it resets all accounts |
-| `data/logs/` | `tts.log`, `server.log` when run via `make dev` | yes |
+| `data/config.json` | UI-saved model/voice/personality/toggles — outranks `.env` | yes (resets the UI settings) |
+| `data/logs/` | `server.log`, `tts.log` | yes |
 | `voices/*.wav` | voice-clone reference clips | tracked; drop your own here to clone a voice |
 
 `make clean` removes caches and build artifacts and leaves the envs, `data/` and `secrets/` alone.
 
-## 10. Troubleshooting
+## 9. When it goes wrong
 
-**`make setup` says uv is missing** — install it (link at the top) or use the `python -m venv` lines
-in §2.
+Install and environment problems are covered by `./scripts/doctor.sh` and section 1 above. Runtime
+symptoms — "replies in text only", a blocked microphone, Google 403s, slow turns, orphaned ports —
+are one page: **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)**.
 
-**"replies in text only" in the UI** — the voice service is down. `curl 127.0.0.1:8801/health` and
-read `data/logs/tts.log`. The first start downloads and loads the model (10–60 s).
+Two that bite during setup specifically:
 
-**TTS crashes with `property 'upsample' … has no setter`** — `transformers` drifted above 5.15.1:
-`uv pip install --python tts/.venv/bin/python transformers==5.15.1`.
-
-**`CUDA initialization: driver too old`** — you need the cu128 torch wheels (Blackwell) or a torch
-build matching your driver.
-
-**Nothing answers, `/api/health` shows `lunaroute.configured:false`** — `LUNAROUTE_API_KEY` is empty
-in `.env`, or the server was started before you saved it (restart it). Note that a `.env` is loaded
-on top of the real environment without overriding it, so `env -u LUNAROUTE_API_KEY` does *not*
-disable the key — set `LUNAROUTE_API_KEY=` (empty) to run without one.
-
-**Microphone blocked** — the browser remembers a denied prompt per origin: address-bar tune icon →
-*Microphone* → **Allow**, reload, press the mic once.
-
-**Gmail tools missing / "Connect Google" says not configured** — no OAuth client on the server, or
-the redirect URI doesn't match. See [docs/AUTH.md](AUTH.md) and [docs/MCP.md](MCP.md).
-
-**Voice talks over you** — raise *end-of-speech* silence in settings, lower VAD sensitivity, or wear
-headphones (echo cancellation helps, but loud speakers still leak).
-
-**Exposed it beyond your LAN?** Accounts are local and minimal: no email verification, no password
-reset, and **signups are open to anyone who can reach the port**. Keep it on `127.0.0.1` or put an
-authenticating proxy in front.
+* **`uv: command not found`** — install uv, or delete nothing and re-run; `setup.sh` falls back to
+  `python -m venv` + `pip` when uv is absent.
+* **A `.env` is loaded on top of the environment without overriding it**, so `env -u
+  LUNAROUTE_API_KEY ./scripts/start.sh` does *not* disable the key. Set `LUNAROUTE_API_KEY=` (empty)
+  to run without one.

@@ -91,7 +91,7 @@ git-ignored; AS creates its own pointing at its SDK.
    cannot reach:
 
    ```bash
-   OTTO_HOST=0.0.0.0 make dev      # or: OTTO_HOST=0.0.0.0 make server
+   ./scripts/start.sh --host 0.0.0.0     # or: OTTO_HOST=0.0.0.0 make dev
    ```
 
    (Or set `OTTO_HOST=0.0.0.0` in `.env`. Check with `curl http://<lan-ip>:8800/api/health`
