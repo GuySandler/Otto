@@ -2,8 +2,11 @@ package com.otto.android.net
 
 import com.otto.android.core.Bootstrap
 import com.otto.android.core.Capabilities
+import com.otto.android.core.Connections
+import com.otto.android.core.GoogleConnection
 import com.otto.android.core.ModelOption
 import com.otto.android.core.PersonalityOption
+import com.otto.android.core.SlackConnection
 import com.otto.android.core.User
 import com.otto.android.core.VoiceOption
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +140,36 @@ class OttoApi(private val client: OkHttpClient) {
         }
     }
 
+    // -------------------------------------------------------------- connections
+
+    /** Mirrors web refreshConnections: the server returns the full connections dict. */
+    suspend fun connections(base: String, token: String?): JsonObject =
+        call("${baseUrl(base)}/api/connections", token)
+
+    /** DELETE /api/connections/google — drops the stored Google tokens for this user. */
+    suspend fun disconnectGoogle(base: String, token: String?): JsonObject =
+        call("${baseUrl(base)}/api/connections/google", token, "DELETE")
+
+    /** POST /api/connections/slack {"token": …} — the server verifies it via auth.test. */
+    suspend fun connectSlack(base: String, token: String?, slackToken: String): JsonObject =
+        call("${baseUrl(base)}/api/connections/slack", token, "POST", """{"token":${JsonPrimitive(slackToken)}}""")
+
+    /** POST /api/connections/google/code {"code": …} — the server swaps the
+     *  one-time server auth code (from the AccountManager flow) for stored
+     *  tokens. Mirrors connectSlack's request handling; true only on a 200. */
+    suspend fun connectGoogleCode(baseUrl: String, token: String, code: String): Boolean {
+        val base = this.baseUrl(baseUrl)
+        call(
+            "$base/api/connections/google/code", token, "POST",
+            """{"code":${JsonPrimitive(code)}}"""
+        )
+        return true
+    }
+
+    /** DELETE /api/connections/slack — drops the stored bot token for this user. */
+    suspend fun disconnectSlack(base: String, token: String?): JsonObject =
+        call("${baseUrl(base)}/api/connections/slack", token, "DELETE")
+
     fun voiceSampleUrl(base: String, voice: String): String =
         "${baseUrl(base)}/api/voice-sample?voice=${java.net.URLEncoder.encode(voice, "UTF-8")}"
 
@@ -193,10 +226,38 @@ class OttoApi(private val client: OkHttpClient) {
                 backgroundModelId = bg?.get("id")?.jsonPrimitive?.content ?: "",
             ),
             actionsOpen = actions?.get("open")?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0,
+            connections = parseConnections(o["connections"]?.jsonObject),
             config = o["config"] as? JsonObject,
         )
     }
 
-    private fun s(o: JsonObject, k: String): String =
-        runCatching { o[k]?.jsonPrimitive?.content }.getOrNull() ?: ""
+    /** Tolerant of a missing/null payload or sub-object (older servers). */
+    private fun parseConnections(o: JsonObject?): Connections {
+        if (o == null) return Connections()
+        val google = o["google"]?.jsonObject
+        val slack = o["slack"]?.jsonObject
+        return Connections(
+            google = GoogleConnection(
+                connected = b(google, "connected"),
+                configured = b(google, "configured"),
+                clientId = s(google, "clientId"),
+                androidClientId = s(google, "androidClientId"),
+                scopes = (google?.get("scopes") as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?: emptyList(),
+            ),
+            slack = SlackConnection(
+                connected = b(slack, "connected"),
+                configured = b(slack, "configured"),
+                team = s(slack, "team").ifEmpty { null },
+                detail = s(slack, "detail"),
+            ),
+        )
+    }
+
+    private fun b(o: JsonObject?, k: String): Boolean =
+        o?.get(k)?.let { runCatching { it.jsonPrimitive.content == "true" }.getOrNull() } ?: false
+
+    private fun s(o: JsonObject?, k: String): String =
+        o?.get(k)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: ""
 }

@@ -8,14 +8,13 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-export CUDA_VISIBLE_DEVICES="${OTTO_TTS_GPU:-1}"
+# .env first (without clobbering the caller's env): it may set OTTO_TTS_GPU,
+# which has to be exported *before* CUDA_VISIBLE_DEVICES is derived from it.
+# shellcheck source=load_env.sh
+. ./scripts/load_env.sh
+otto_load_env .env
 
-if [[ -f .env ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
+export CUDA_VISIBLE_DEVICES="${OTTO_TTS_GPU:-1}"
 
 HOST="${OTTO_TTS_HOST:-127.0.0.1}"
 PORT="${OTTO_TTS_PORT:-8801}"

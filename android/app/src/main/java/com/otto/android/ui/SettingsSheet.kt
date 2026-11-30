@@ -1,5 +1,15 @@
 package com.otto.android.ui
 
+import android.accounts.AccountManager
+import android.accounts.AccountManagerCallback
+import android.accounts.AccountManagerFuture
+import android.accounts.AuthenticatorException
+import android.accounts.OperationCanceledException
+import android.app.Activity
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -35,19 +46,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.otto.android.R
 import com.otto.android.core.AppSettings
 import com.otto.android.core.OttoClient
 import com.otto.android.core.UiState
 import com.otto.android.ui.theme.OttoColors
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * The settings sheet: conversation / voice / personality / instruct / listening /
- * capabilities / account. Session-config changes apply immediately through the
- * client; listening knobs stay local (no server round-trip).
+ * capabilities / connections / account. Session-config changes apply immediately
+ * through the client; listening knobs stay local (no server round-trip).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,6 +80,7 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val bootstrap = state.bootstrap
+    val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -165,6 +187,173 @@ fun SettingsSheet(
                 caption = if (backgroundAvailable == false) "not offered for this model" else null,
             )
 
+            Section("Connections")
+            val connections = bootstrap?.connections
+            val google = connections?.google
+            if (google?.connected == true) {
+                OutlinedButton(
+                    onClick = { client.disconnectGoogle() },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OttoColors.ERROR,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Disconnect Google") }
+            } else {
+                val googleScope = client.googleAccountScope()
+                var googleError by remember { mutableStateOf<String?>(null) }
+                OutlinedButton(
+                    // AccountManager one-time server auth code flow: Play Services
+                    // shows the account picker/consent and returns a single-use code
+                    // the server swaps for tokens (the browser/custom-scheme PKCE
+                    // flow is rejected for Android clients: "Custom URI scheme is
+                    // not enabled").
+                    onClick = {
+                        googleError = null
+                        val activity = context as? Activity ?: return@OutlinedButton
+                        val callback = AccountManagerCallback<Bundle> { future ->
+                            try {
+                                val code = future.result.getString(AccountManager.KEY_AUTHTOKEN)
+                                if (code.isNullOrBlank()) {
+                                    googleError = "No auth code from Google"
+                                } else {
+                                    client.connectGoogleCode(code) { ok ->
+                                        if (ok) googleError = null
+                                    }
+                                }
+                            } catch (e: OperationCanceledException) {
+                                Log.w("SettingsSheet", "Google auth cancelled", e)
+                                googleError = e.message ?: "Google sign-in cancelled"
+                            } catch (e: AuthenticatorException) {
+                                Log.w("SettingsSheet", "Google auth failed", e)
+                                googleError = e.message ?: "Google auth failed"
+                            } catch (e: IOException) {
+                                Log.w("SettingsSheet", "Google auth failed", e)
+                                googleError = e.message ?: "Google auth failed"
+                            } catch (e: Exception) {
+                                // Play Services' GoogleAuthException can't be named
+                                // without a gms dependency — catch it generically.
+                                Log.w("SettingsSheet", "Google auth failed", e)
+                                googleError = e.message ?: "Google auth failed"
+                            }
+                        }
+                        AccountManager.get(context).getAuthTokenByFeatures(
+                            "com.google", googleScope, null, activity, null, null,
+                            callback, Handler(Looper.getMainLooper()),
+                        )
+                    },
+                    enabled = googleScope.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OttoColors.TEXT,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Connect Google") }
+                googleError?.let {
+                    Text(it, color = OttoColors.ERROR, fontSize = 12.sp)
+                }
+                if (google != null && !google.configured) {
+                    Text(
+                        "Google OAuth isn't configured on the server",
+                        color = OttoColors.DIM,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            val slack = connections?.slack
+            if (slack?.connected == true) {
+                Text(
+                    slack.team ?: "Connected",
+                    color = OttoColors.DIM,
+                    fontSize = 13.sp,
+                )
+                OutlinedButton(
+                    onClick = { client.disconnectSlack() },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OttoColors.ERROR,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Disconnect Slack") }
+            } else {
+                var slackToken by remember { mutableStateOf("") }
+                var slackBusy by remember { mutableStateOf(false) }
+                OutlinedTextField(
+                    value = slackToken,
+                    onValueChange = { slackToken = it },
+                    label = { Text("Slack bot token") },
+                    placeholder = { Text("xoxb-…", color = OttoColors.DIM) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = OttoColors.SURFACE2,
+                        unfocusedContainerColor = OttoColors.SURFACE2,
+                        focusedBorderColor = OttoColors.LINE,
+                        unfocusedBorderColor = OttoColors.LINE,
+                        cursorColor = OttoColors.ACCENT,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = {
+                        slackBusy = true
+                        client.connectSlack(slackToken.trim()) { ok ->
+                            slackBusy = false
+                            if (ok) slackToken = ""
+                        }
+                    },
+                    enabled = !slackBusy && slackToken.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OttoColors.TEXT,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Connect Slack") }
+            }
+
+            Section("Connection")
+            var serverUrl by remember(settings.serverUrl) { mutableStateOf(settings.serverUrl) }
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                label = { Text("Server URL") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = OttoColors.SURFACE2,
+                    unfocusedContainerColor = OttoColors.SURFACE2,
+                    focusedBorderColor = OttoColors.LINE,
+                    unfocusedBorderColor = OttoColors.LINE,
+                    cursorColor = OttoColors.ACCENT,
+                ),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                // reconnecting is expensive: apply on blur, not per keystroke
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focus ->
+                        if (!focus.isFocused && serverUrl.trim() != settings.serverUrl) {
+                            client.changeServerUrl(serverUrl)
+                        }
+                    },
+            )
+            OutlinedTextField(
+                value = settings.lunarouteApiKey,
+                onValueChange = { text -> client.updateSessionConfig { it.copy(lunarouteApiKey = text) } },
+                label = { Text("Lunaroute API key") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                visualTransformation = PasswordVisualTransformation(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = OttoColors.SURFACE2,
+                    unfocusedContainerColor = OttoColors.SURFACE2,
+                    focusedBorderColor = OttoColors.LINE,
+                    unfocusedBorderColor = OttoColors.LINE,
+                    cursorColor = OttoColors.ACCENT,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             Section("Account")
             Text(
                 settings.email.ifEmpty { "Signed in" },
@@ -179,6 +368,37 @@ fun SettingsSheet(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Sign out") }
+
+            Section(stringResource(R.string.settings_history_title))
+            // Read-only list of the sessions persisted on socket close.
+            val history = remember { client.sessionHistory() }
+            if (history.isEmpty()) {
+                Text(
+                    stringResource(R.string.settings_history_empty),
+                    color = OttoColors.DIM,
+                    fontSize = 13.sp,
+                )
+            } else {
+                history.forEach { session ->
+                    Column {
+                        Text(
+                            remember(session.startedAt) {
+                                SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
+                                    .format(Date(session.startedAt))
+                            },
+                            color = OttoColors.TEXT,
+                            fontSize = 14.sp,
+                        )
+                        val snippet = session.firstUserText.replace('\n', ' ').trim().take(60)
+                        Text(
+                            if (snippet.isEmpty()) "${session.entryCount} messages"
+                            else "${session.entryCount} messages — $snippet",
+                            color = OttoColors.DIM,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
         }
     }
 }

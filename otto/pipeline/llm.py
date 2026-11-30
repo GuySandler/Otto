@@ -50,10 +50,11 @@ class LunarouteLLM:
         self._model_ids: set[str] = set()
 
     # ------------------------------------------------------------------ client
-    def _client(self) -> httpx.AsyncClient:
+    def _client(self, api_key: str | None = None) -> httpx.AsyncClient:
         headers = {"Content-Type": "application/json"}
-        if self.settings.lunaroute_api_key:
-            headers["Authorization"] = f"Bearer {self.settings.lunaroute_api_key}"
+        key = api_key or self.settings.lunaroute_api_key
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         return httpx.AsyncClient(
             base_url=self.settings.lunaroute_base_url,
             headers=headers,
@@ -131,6 +132,7 @@ class LunarouteLLM:
         temperature: float = 0.7,
         max_tokens: int = 500,
         extra_body: dict[str, Any] | None = None,
+        api_key: str | None = None,
     ) -> AsyncIterator[LLMEvent]:
         body: dict[str, Any] = {
             "model": model,
@@ -157,7 +159,7 @@ class LunarouteLLM:
         finish_reason = ""
         usage: dict[str, Any] = {}
 
-        async with self._client() as client:
+        async with self._client(api_key) as client:
             try:
                 async with client.stream("POST", "/chat/completions", json=body) as resp:
                     if resp.status_code >= 400:
@@ -211,6 +213,7 @@ class LunarouteLLM:
         model: str,
         max_tokens: int = 16,
         temperature: float = 0.0,
+        api_key: str | None = None,
     ) -> str:
         body = {
             "model": model,
@@ -219,7 +222,7 @@ class LunarouteLLM:
             "temperature": temperature,
             "stream": False,
         }
-        async with self._client() as client:
+        async with self._client(api_key) as client:
             try:
                 resp = await client.post("/chat/completions", json=body)
                 resp.raise_for_status()

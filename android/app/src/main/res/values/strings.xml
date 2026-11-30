@@ -6,6 +6,12 @@
     <string name="action_listen">Listen</string>
     <string name="action_stop">Stop</string>
     <string name="media_item_talk">Talk to Otto</string>
+    <string name="media_folder_actions">Actions required</string>
+    <string name="media_folder_sessions">Chat sessions</string>
+    <string name="media_actions_placeholder">None pending</string>
+    <string name="media_sessions_placeholder">No saved sessions</string>
+    <string name="settings_history_title">History</string>
+    <string name="settings_history_empty">No saved sessions yet</string>
     <string name="state_idle">Idle</string>
     <string name="state_listening">Listening</string>
     <string name="state_thinking">Thinking</string>

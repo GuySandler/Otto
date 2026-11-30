@@ -55,10 +55,10 @@ class MainActivity : ComponentActivity() {
                     !authed -> LoginScreen(
                         initialServerUrl = settings.serverUrl,
                         api = app.api,
-                        onAuthed = { token: String, user: User ->
+                        onAuthed = { token: String, user: User, serverUrl: String ->
                             app.settings.update {
                                 it.copy(
-                                    serverUrl = app.api.baseUrl(it.serverUrl),
+                                    serverUrl = serverUrl,
                                     token = token,
                                     email = user.email,
                                     name = user.name,

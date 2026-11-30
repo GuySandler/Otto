@@ -440,6 +440,10 @@ class Session:
         effort = (getattr(self.config, "reasoning_effort", "") or "").strip()
         return {"reasoning_effort": effort} if effort else {}
 
+    def _llm_api_key(self) -> str | None:
+        """Per-session Lunaroute key pushed by the client, if any (else env fallback)."""
+        return (getattr(self.config, "lunaroute_api_key", "") or "") or None
+
     def apply_config(self, patch: dict[str, Any]) -> None:
         previous_personality = self.config.personality
         self.config.update(patch)
@@ -454,6 +458,11 @@ class Session:
             self._build_system_message(replace=True)
         if "voice" in patch:
             self.config.voice = patch["voice"]
+        # per-session Lunaroute key: handled here (not in Config.update) so the
+        # secret is never persisted via the REST config endpoint; "" clears it
+        # back to the env LUNAROUTE_API_KEY fallback
+        if isinstance(patch.get("lunaroute_api_key"), str):
+            self.config.lunaroute_api_key = patch["lunaroute_api_key"]
 
     # ------------------------------------------------------------------ ws entry
     async def handle_message(self, msg: dict[str, Any]) -> None:
@@ -779,6 +788,7 @@ class Session:
                     temperature=self.config.temperature,
                     max_tokens=self.config.max_tokens,
                     extra_body=self._llm_extra(),
+                    api_key=self._llm_api_key(),
                 )
                 try:
                     async for event in stream:
@@ -1133,6 +1143,7 @@ class Session:
                 model=self.config.model,
                 max_tokens=6,
                 temperature=0.0,
+                api_key=self._llm_api_key(),
             )
         except LLMError:
             return "other"

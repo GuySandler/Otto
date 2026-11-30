@@ -5,7 +5,8 @@
 
 Asks the local Qwen3-TTS service for a few sentences, saves them under
 data/voice-check/, measures duration / RMS / time-to-first-byte, and (when
-LUNAROUTE_API_KEY is set) transcribes them back with parakeet so you can see
+LUNAROUTE_API_KEY is set) transcribes them back with the configured STT
+model (OTTO_STT_MODEL) so you can see
 whether the voice is actually intelligible rather than just loud.
 
 This is the fastest way to audition speakers or tweak the `instruct` prompt

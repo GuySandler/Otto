@@ -31,7 +31,7 @@ class OttoApplication : Application() {
         val http = OttoSocket.newHttpClient()
         api = OttoApi(http)
         socket = OttoSocket(http, appScope)
-        client = OttoClient(settings, api, socket, appScope) { events, state ->
+        client = OttoClient(this, settings, api, socket, appScope) { events, state ->
             createAudioStack(
                 events,
                 state,

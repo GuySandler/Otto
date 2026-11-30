@@ -72,6 +72,7 @@ class Settings:
     # integrations
     google_client_secrets: str = "secrets/google_client.json"
     google_client_id: str = ""
+    google_android_client_id: str = ""
     google_client_secret: str = ""
     #: explicit base URL for links/OAuth redirects (empty → http://host:port)
     public_url_override: str = ""
@@ -170,6 +171,7 @@ def load_settings(root: Path | None = None) -> Settings:
         log_level=_env("OTTO_LOG_LEVEL", "info"),
         google_client_secrets=_env("GOOGLE_CLIENT_SECRETS", "secrets/google_client.json"),
         google_client_id=_env("GOOGLE_CLIENT_ID"),
+        google_android_client_id=_env("GOOGLE_ANDROID_CLIENT_ID"),
         google_client_secret=_env("GOOGLE_CLIENT_SECRET"),
         public_url_override=_env("OTTO_PUBLIC_URL"),
         google_token_path=_env("GOOGLE_TOKEN_PATH", "secrets/google_token.json"),

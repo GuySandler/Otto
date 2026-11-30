@@ -1,5 +1,7 @@
 package com.otto.android.core
 
+import android.content.Context
+import android.util.Log
 import com.otto.android.audio.AudioStack
 import com.otto.android.audio.OttoAudioState
 import com.otto.android.audio.VadEvents
@@ -20,6 +22,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 /**
  * The session brain: owns the socket, the audio stack and the whole UI state.
@@ -31,6 +36,7 @@ import kotlinx.serialization.json.put
  * the single MutableStateFlow atomically, so any thread is fine.
  */
 class OttoClient(
+    private val context: Context,
     private val settings: SettingsStore,
     private val api: OttoApi,
     private val socket: OttoSocket,
@@ -43,6 +49,17 @@ class OttoClient(
     private val assistantEntryIds = HashMap<String, Long>() // server id -> entry id
     private var utteranceOpen = false
     private var started = false
+
+    /** Local chat-session history: <filesDir>/sessions, created on first use. */
+    private val sessionHistoryDir: File by lazy {
+        File(context.filesDir, "sessions").apply { mkdirs() }
+    }
+
+    /** When the live socket session started; 0 while never connected. */
+    private var sessionStartedAt = 0L
+
+    /** Entry id -> wall-clock arrival time, for the persisted "at" field. */
+    private val entryTimes = HashMap<Long, Long>()
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -62,6 +79,7 @@ class OttoClient(
                 stack.vad.config = com.otto.android.audio.VadConfig(
                     s.sensitivity, s.silenceMs, s.interruptMs
                 )
+                _state.update { it.copy(muted = s.muted) }
             }
         }
     }
@@ -88,8 +106,12 @@ class OttoClient(
         _state.update { it.copy(conn = ConnState.OFFLINE, micRunning = false, phase = Phase.IDLE) }
     }
 
-    /** The foreground service calls this once mic permission is granted. */
+    /** The foreground service calls this once mic permission is granted.
+     *  No-ops while muted — only toggleMute clears the flag, so a persisted mute
+     *  survives service starts and reconnects (the web client never auto-starts
+     *  the mic either). */
     fun startMic() {
+        if (settings.current.muted) return
         try {
             stack.mic.start()
             _state.update { it.copy(micRunning = stack.mic.running, micPermissionNeeded = false) }
@@ -101,6 +123,21 @@ class OttoClient(
     fun stopMic() {
         stack.mic.stop()
         _state.update { it.copy(micRunning = false) }
+    }
+
+    /** Mic mute toggle (the composer's mic icon; web `toggleMute`): live → stop
+     *  capture, muted or stopped → restart it. Persisted so the choice survives
+     *  restarts. */
+    fun toggleMute() {
+        if (settings.current.muted || !stack.mic.running) {
+            settings.update { it.copy(muted = false) }
+            startMic()
+            _state.update { it.copy(muted = false) }
+        } else {
+            stack.mic.stop()
+            settings.update { it.copy(muted = true) }
+            _state.update { it.copy(muted = true, micRunning = false) }
+        }
     }
 
     // ---------------------------------------------------------------- user actions
@@ -121,8 +158,19 @@ class OttoClient(
         socket.send(Proto.cancel())
     }
 
-    /** Push-to-talk (mic button hold / Android Auto Play). */
-    fun holdStart(): Boolean = stack.mic.holdStart()
+    /** Push-to-talk (mic button hold / Android Auto Play). Defensive: the orb
+     *  hold must work even if capture stopped (MicEngine.holdStart starts it too,
+     *  but a failed start — busy mic / lost permission — lands here). Idempotent. */
+    fun holdStart(): Boolean {
+        if (settings.current.muted) return false // no empty utterances while muted
+        var opened = stack.mic.holdStart()
+        if (!stack.mic.running) {
+            Log.w("OttoClient", "holdStart: mic not running — starting it")
+            startMic()
+            opened = stack.mic.holdStart()
+        }
+        return opened
+    }
 
     fun holdEnd(): Boolean = stack.mic.holdEnd()
 
@@ -145,6 +193,7 @@ class OttoClient(
             s.token?.let { api.logout(api.baseUrl(s.serverUrl), it) }
             settings.clearAuth()
             endSession()
+            sessionStartedAt = 0L // the transcript resets with the account
             _state.update { it.copy(entries = emptyList(), sessionId = "", metrics = null) }
             onDone()
         }
@@ -166,6 +215,79 @@ class OttoClient(
                 // bootstrap is a nice-to-have; the socket still works
             }
         }
+    }
+
+    // ---------------------------------------------------------------- connections
+
+    /** Settings > Connections mutations. Each re-syncs the bootstrap afterwards
+     *  (its `connections` block is the UI's source of truth); failures surface
+     *  as an error notice under the sheet. */
+    fun disconnectGoogle(onDone: (ok: Boolean) -> Unit = {}) =
+        mutateConnection(onDone) { base, token -> api.disconnectGoogle(base, token) }
+
+    /** The AccountManager auth scope for the one-time server auth code flow
+     *  ("oauth2:server:client_id:<id>:api_scope:<scopes…>"). Empty when the
+     *  server has no Google client configured (Connect stays disabled). */
+    fun googleAccountScope(): String {
+        val google = state.value.bootstrap?.connections?.google ?: return ""
+        if (google.clientId.isBlank()) return ""
+        return "oauth2:server:client_id:" + google.clientId +
+            ":api_scope:" + google.scopes.joinToString(" ")
+    }
+
+    /** Swap the AccountManager one-time server auth code for stored tokens via
+     *  the server, then re-sync the bootstrap (mirrors connectSlack's pattern). */
+    fun connectGoogleCode(code: String, onDone: (ok: Boolean) -> Unit = {}) {
+        val s = settings.current
+        val token = s.token
+        if (token == null) {
+            onDone(false)
+            return
+        }
+        val base = api.baseUrl(s.serverUrl)
+        scope.launch {
+            val ok = try {
+                api.connectGoogleCode(base, token, code)
+            } catch (e: Exception) {
+                addEntry(NoticeEntry(entryId(), "error", e.message?.takeIf { it.isNotBlank() } ?: "Google connect failed"))
+                false
+            }
+            refreshBootstrap()
+            onDone(ok)
+        }
+    }
+
+    fun connectSlack(slackToken: String, onDone: (ok: Boolean) -> Unit = {}) =
+        mutateConnection(onDone) { base, token -> api.connectSlack(base, token, slackToken) }
+
+    fun disconnectSlack(onDone: (ok: Boolean) -> Unit = {}) =
+        mutateConnection(onDone) { base, token -> api.disconnectSlack(base, token) }
+
+    private fun mutateConnection(onDone: (ok: Boolean) -> Unit, call: suspend (String, String) -> JsonObject) {
+        val s = settings.current
+        val token = s.token
+        if (token == null) {
+            onDone(false)
+            return
+        }
+        val base = api.baseUrl(s.serverUrl)
+        scope.launch {
+            val ok = try {
+                call(base, token)
+                true
+            } catch (e: Exception) {
+                addEntry(NoticeEntry(entryId(), "error", e.message?.takeIf { it.isNotBlank() } ?: "Connection change failed"))
+                false
+            }
+            refreshBootstrap()
+            onDone(ok)
+        }
+    }
+
+    /** Change the server outside login: persist the normalized URL and reconnect. */
+    fun changeServerUrl(url: String) {
+        settings.update { it.copy(serverUrl = api.baseUrl(url)) }
+        start()
     }
 
     /** Session-config change from the settings sheet: persist, patch socket, POST /api/config. */
@@ -251,6 +373,7 @@ class OttoClient(
 
     private fun onClosed(event: SocketEvent.Closed) {
         utteranceOpen = false
+        saveSessionSnapshot()
         when {
             event.code == 4401 -> {
                 settings.clearAuth()
@@ -303,6 +426,7 @@ class OttoClient(
 
     private fun onReady(msg: JsonObject) {
         val session = msg.str("session")
+        if (session != _state.value.sessionId) sessionStartedAt = System.currentTimeMillis()
         val config = msg["config"] as? JsonObject
         var silenceFromServer = -1
         if (config != null) applyServerConfig(config)
@@ -353,6 +477,7 @@ class OttoClient(
         val caps = _state.value.bootstrap?.capabilities
         put("background_model", (caps == null || caps.backgroundModelAvailable) && s.backgroundModel)
         if (s.sttModel.isNotEmpty()) put("stt_model", s.sttModel)
+        if (s.lunarouteApiKey.isNotEmpty()) put("lunaroute_api_key", s.lunarouteApiKey)
     }
 
     /** The persisted default session config (POST /api/config) — same shape as the patch. */
@@ -372,6 +497,7 @@ class OttoClient(
     private fun entryId(): Long = nextEntryId++
 
     private fun addEntry(entry: Entry) {
+        entryTimes[entry.id] = System.currentTimeMillis()
         _state.update {
             if (it.entries.size > MAX_ENTRIES) it.copy(entries = it.entries.drop(it.entries.size - MAX_ENTRIES + 1) + entry)
             else it.copy(entries = it.entries + entry)
@@ -513,6 +639,86 @@ class OttoClient(
         }
     }
 
+    // ---------------------------------------------------------------- session history
+
+    /** Persist the just-ended session's text transcript (user/assistant/confirm
+     *  entries only — tools, jobs and notices stay ephemeral) to a JSON file in
+     *  sessionHistoryDir, then cap the directory to the newest 20 files. Called
+     *  from the socket-close path where conn goes OFFLINE; silent on failure. */
+    private fun saveSessionSnapshot() {
+        val st = _state.value
+        if (sessionStartedAt == 0L) return
+        val entries = JSONArray()
+        for (e in st.entries) {
+            val type: String
+            val text: String
+            when (e) {
+                is UserEntry -> { type = "user"; text = e.text }
+                is AssistantEntry -> { type = "assistant"; text = e.text }
+                is ConfirmEntry -> { type = "confirm"; text = e.summary }
+                else -> continue
+            }
+            if (text.isBlank()) continue
+            entries.put(
+                JSONObject()
+                    .put("type", type)
+                    .put("text", text)
+                    .put("at", entryTimes[e.id] ?: sessionStartedAt)
+            )
+        }
+        if (entries.length() == 0) return
+        val id = st.sessionId.ifEmpty { sessionStartedAt.toString() }
+        val saved = JSONObject()
+            .put("id", id)
+            .put("startedAt", sessionStartedAt)
+            .put("endedAt", System.currentTimeMillis())
+            .put("entries", entries)
+        try {
+            File(sessionHistoryDir, "$id.json").writeText(saved.toString())
+            trimSessionHistory()
+        } catch (e: Exception) {
+            Log.w("OttoClient", "session save failed", e)
+        }
+    }
+
+    /** Keep only the newest MAX_SAVED_SESSIONS files; delete the oldest beyond. */
+    private fun trimSessionHistory() {
+        val files = sessionHistoryDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+        if (files.size <= MAX_SAVED_SESSIONS) return
+        files.sortedBy { it.lastModified() }
+            .dropLast(MAX_SAVED_SESSIONS)
+            .forEach { it.delete() }
+    }
+
+    /** The saved chat sessions, newest first (Settings > History, Auto browse). */
+    fun sessionHistory(): List<SavedSession> {
+        val files = sessionHistoryDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?: return emptyList()
+        return files.mapNotNull { f ->
+            try {
+                val o = JSONObject(f.readText())
+                val entries = o.optJSONArray("entries") ?: JSONArray()
+                var firstUser = ""
+                for (i in 0 until entries.length()) {
+                    val e = entries.getJSONObject(i)
+                    if (e.optString("type") == "user") {
+                        firstUser = e.optString("text")
+                        break
+                    }
+                }
+                SavedSession(
+                    id = o.optString("id", f.nameWithoutExtension),
+                    startedAt = o.optLong("startedAt", 0L),
+                    endedAt = o.optLong("endedAt", 0L),
+                    firstUserText = firstUser,
+                    entryCount = entries.length(),
+                )
+            } catch (e: Exception) {
+                null // a half-written/corrupt file just disappears from the list
+            }
+        }.sortedByDescending { it.startedAt }
+    }
+
     private fun phaseOf(s: String): Phase = when (s) {
         "listening" -> Phase.LISTENING
         "thinking" -> Phase.THINKING
@@ -524,5 +730,6 @@ class OttoClient(
     companion object {
         const val MIN_UTTERANCE_MS = 250L
         private const val MAX_ENTRIES = 400
+        private const val MAX_SAVED_SESSIONS = 20
     }
 }

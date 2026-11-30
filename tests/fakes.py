@@ -24,7 +24,7 @@ class FakeLLM:
     def configured(self) -> bool:
         return True
 
-    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None):
+    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None, api_key=None):
         self.requests.append([dict(m) for m in messages])
         script = self.scripts.pop(0) if self.scripts else [StreamDone(text="")]
         try:
@@ -36,7 +36,7 @@ class FakeLLM:
         finally:
             self.closed += 1
 
-    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0):
+    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0, api_key=None):
         self.complete_calls += 1
         return self.complete_answer
 

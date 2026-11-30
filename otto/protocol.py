@@ -99,6 +99,10 @@ class Config:
     background_model: bool = False
     #: reasoning effort for the chosen model ("" = the per-model default from config)
     reasoning_effort: str = ""
+    #: per-session Lunaroute API key pushed by the client (overrides the env
+    #: LUNAROUTE_API_KEY); deliberately absent from to_dict/update so the
+    #: secret is never echoed back to clients or persisted server-side
+    lunaroute_api_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {

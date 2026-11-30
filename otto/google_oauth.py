@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -218,6 +219,130 @@ class GoogleOAuth:
         scopes = list(creds.scopes or self.scopes)
         return creds.to_json(), email, scopes
 
+    def exchange_server_code(self, code: str) -> tuple[str, str, list[str]]:
+        """Trade an Android AccountManager ``oauth2:server:client_id:…`` code.
+
+        The Android flow has no redirect URI (Google rejects one for this
+        grant), so this is a plain token-endpoint POST instead of the oauthlib
+        callback flow in :meth:`exchange`. Returns (token_json, email, scopes).
+        """
+        config = self.client_config
+        if config is None:
+            raise GoogleOAuthError("no Google OAuth client configured")
+        section = config.get("web") or config.get("installed") or {}
+        client_id = str(section.get("client_id") or "")
+        client_secret = str(section.get("client_secret") or "")
+
+        import httpx
+
+        try:
+            response = httpx.post(
+                TOKEN_URI,
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+                timeout=10.0,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced as a UI error
+            raise GoogleOAuthError(f"could not reach Google's token endpoint: {exc}", reason="network") from exc
+        if response.status_code != 200:
+            raise GoogleOAuthError(f"Google rejected the authorization code: {response.text}")
+        data = response.json()
+
+        # the shape creds.to_json() returns / from_authorized_user_info() reads
+        scopes = str(data.get("scope") or "").split() or list(self.scopes)
+        expiry = ""
+        expires_in = data.get("expires_in")
+        if expires_in:
+            expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=int(expires_in))
+            expiry = expires_at.isoformat() + "Z"
+        token_json = json.dumps(
+            {
+                "token": str(data.get("access_token") or ""),
+                "refresh_token": str(data.get("refresh_token") or ""),
+                "token_uri": TOKEN_URI,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "scopes": scopes,
+                "expiry": expiry,
+            }
+        )
+
+        email = ""
+        try:
+            user_info = httpx.get(
+                USERINFO_URI,
+                headers={"Authorization": f"Bearer {data.get('access_token') or ''}"},
+                timeout=10.0,
+            )
+            if user_info.status_code == 200:
+                email = str(user_info.json().get("email") or "")
+        except Exception:  # noqa: BLE001 - email is a nicety, not a requirement
+            log.info("could not read the Google account email")
+        return token_json, email, scopes
+
+    def exchange_pkce(self, code: str, code_verifier: str) -> tuple[str, str, list[str]]:
+        """Trade an Android PKCE authorization code (custom-scheme flow) for tokens.
+
+        The Android-type OAuth client has no client secret, and Google rejects
+        both ``client_secret`` and ``redirect_uri`` for this grant — so this is a
+        plain PKCE token-endpoint POST. Returns (token_json, email, scopes).
+        """
+        client_id = str(self.settings.google_android_client_id or "")
+
+        import httpx
+
+        try:
+            response = httpx.post(
+                TOKEN_URI,
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "code_verifier": code_verifier,
+                    "client_id": client_id,
+                },
+                timeout=10.0,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced as a UI error
+            raise GoogleOAuthError(f"could not reach Google's token endpoint: {exc}", reason="network") from exc
+        if response.status_code != 200:
+            raise GoogleOAuthError(f"Google rejected the authorization code: {response.text}")
+        data = response.json()
+
+        # the shape creds.to_json() returns / from_authorized_user_info() reads
+        scopes = str(data.get("scope") or "").split() or list(self.scopes)
+        expiry = ""
+        expires_in = data.get("expires_in")
+        if expires_in:
+            expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=int(expires_in))
+            expiry = expires_at.isoformat() + "Z"
+        token_json = json.dumps(
+            {
+                "token": str(data.get("access_token") or ""),
+                "refresh_token": str(data.get("refresh_token") or ""),
+                "token_uri": TOKEN_URI,
+                "client_id": client_id,
+                "scopes": scopes,
+                "expiry": expiry,
+            }
+        )
+
+        email = ""
+        try:
+            user_info = httpx.get(
+                USERINFO_URI,
+                headers={"Authorization": f"Bearer {data.get('access_token') or ''}"},
+                timeout=10.0,
+            )
+            if user_info.status_code == 200:
+                email = str(user_info.json().get("email") or "")
+        except Exception:  # noqa: BLE001 - email is a nicety, not a requirement
+            log.info("could not read the Google account email")
+        return token_json, email, scopes
+
     # ------------------------------------------------------------ last failure
     #: how long a failed connect stays visible in the UI
     ERROR_TTL_S = 900
@@ -249,7 +374,9 @@ class GoogleOAuth:
 
     # ------------------------------------------------------------------ status
     def status(self, user_id: str | None) -> dict[str, Any]:
-        configured = self.configured
+        config = self.client_config
+        configured = config is not None
+        section = (config.get("web") or config.get("installed") or {}) if config else {}
         record = self.users.get_google(user_id) if user_id else None
         connected = bool(record)
         if connected:
@@ -265,5 +392,7 @@ class GoogleOAuth:
             "scopes": (record or {}).get("scopes", []) or self.scopes,
             "detail": detail,
             "redirectUri": self.redirect_uri,
+            "clientId": str(section.get("client_id") or ""),
+            "androidClientId": str(self.settings.google_android_client_id or ""),
             "lastError": None if connected else self.last_error(user_id),
         }

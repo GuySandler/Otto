@@ -54,11 +54,11 @@ class FakeLLMForApi:
     def has_background_variant(self, model: str) -> bool:
         return self._background
 
-    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None):
+    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None, api_key=None):
         for event in self._events:
             yield event
 
-    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0):
+    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0, api_key=None):
         return "APPROVE"
 
     async def models(self, *, refresh: bool = False):
@@ -173,6 +173,105 @@ def test_connections_are_not_connected_by_default(client):
 def test_slack_token_validation(client):
     assert client.post("/api/connections/slack", json={"token": ""}).status_code == 400
     assert client.post("/api/connections/slack", json={"token": "not-a-token"}).status_code == 400
+
+
+def test_google_server_code_connects(client, monkeypatch):
+    """The Android flow: post an AccountManager code, get a connected Google account."""
+    from otto.google_oauth import GoogleOAuthError
+
+    state = client.app.state.otto
+    token_json = json.dumps(
+        {
+            "token": "at",
+            "refresh_token": "rt",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_id": "cid",
+            "client_secret": "secret",
+            "scopes": ["https://mail.google.com/"],
+            "expiry": "2026-01-01T00:00:00Z",
+        }
+    )
+    seen = []
+
+    def fake_exchange(code):
+        seen.append(code)
+        return token_json, "droid@example.com", ["https://mail.google.com/"]
+
+    monkeypatch.setattr(state.google_oauth, "exchange_server_code", fake_exchange)
+    response = client.post("/api/connections/google/code", json={"code": "4/server-code"})
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    assert seen == ["4/server-code"]
+
+    connections = client.get("/api/bootstrap").json()["connections"]
+    assert connections["google"]["connected"] is True
+    assert connections["google"]["email"] == "droid@example.com"
+
+    # a rejected code is a 400 with the detail, not a stored failure
+    def rejected(code):
+        raise GoogleOAuthError("Google rejected the authorization code: invalid_grant")
+
+    monkeypatch.setattr(state.google_oauth, "exchange_server_code", rejected)
+    assert client.post("/api/connections/google/code", json={"code": "spent"}).status_code == 400
+    assert client.post("/api/connections/google/code", json={"code": ""}).status_code == 400
+
+    # leave the shared client unconnected
+    client.delete("/api/connections/google")
+    assert client.get("/api/connections").json()["google"]["connected"] is False
+
+
+def test_google_server_code_requires_auth(anon):
+    assert anon.post("/api/connections/google/code", json={"code": "4/x"}).status_code == 401
+
+
+def test_google_pkce_connects(client, monkeypatch):
+    """The Android PKCE flow: post a code + verifier, get a connected Google account."""
+    from otto.google_oauth import GoogleOAuthError
+
+    state = client.app.state.otto
+    token_json = json.dumps(
+        {
+            "token": "at",
+            "refresh_token": "rt",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_id": "android-cid",
+            "scopes": ["https://mail.google.com/"],
+            "expiry": "2026-01-01T00:00:00Z",
+        }
+    )
+    seen = []
+
+    def fake_exchange(code, code_verifier):
+        seen.append((code, code_verifier))
+        return token_json, "droid@example.com", ["https://mail.google.com/"]
+
+    monkeypatch.setattr(state.google_oauth, "exchange_pkce", fake_exchange)
+    response = client.post("/api/connections/google/pkce", json={"code": "4/pkce-code", "code_verifier": "verifier"})
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    assert seen == [("4/pkce-code", "verifier")]
+
+    connections = client.get("/api/bootstrap").json()["connections"]
+    assert connections["google"]["connected"] is True
+    assert connections["google"]["email"] == "droid@example.com"
+
+    # a rejected code is a 400 with the detail, not a stored failure
+    def rejected(code, code_verifier):
+        raise GoogleOAuthError("Google rejected the authorization code: invalid_grant")
+
+    monkeypatch.setattr(state.google_oauth, "exchange_pkce", rejected)
+    rejected_body = client.post("/api/connections/google/pkce", json={"code": "spent", "code_verifier": "v"})
+    assert rejected_body.status_code == 400
+    assert "invalid_grant" in rejected_body.json()["detail"]
+    assert client.post("/api/connections/google/pkce", json={"code": "", "code_verifier": "v"}).status_code == 400
+
+    # leave the shared client unconnected
+    client.delete("/api/connections/google")
+    assert client.get("/api/connections").json()["google"]["connected"] is False
+
+
+def test_google_pkce_requires_auth(anon):
+    assert anon.post("/api/connections/google/pkce", json={"code": "4/x", "code_verifier": "v"}).status_code == 401
 
 
 def test_config_toggles_roundtrip(client):

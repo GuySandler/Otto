@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "anyio>=4.0"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "anyio>=4.0", "numpy>=1.26"]
 # local TTS service (tts/server.py) — Chatterbox is the default backend,
 # faster-qwen3-tts the alternative; the torch build must match your GPU
 # (Blackwell/RTX 50-series needs the cu128 wheels)

@@ -91,6 +91,29 @@ data class Capabilities(
     val backgroundModelId: String = "",
 )
 
+/** Google OAuth status (server /api/connections + bootstrap.connections). */
+data class GoogleConnection(
+    val connected: Boolean = false,
+    val configured: Boolean = false,
+    val clientId: String = "",
+    val androidClientId: String = "",
+    val scopes: List<String> = emptyList(),
+)
+
+/** Slack bot-token status. Tokens are write-only: only team/detail come back. */
+data class SlackConnection(
+    val connected: Boolean = false,
+    val configured: Boolean = false,
+    val team: String? = null,
+    val detail: String = "",
+)
+
+/** Account connections shown in Settings > Connections. */
+data class Connections(
+    val google: GoogleConnection = GoogleConnection(),
+    val slack: SlackConnection = SlackConnection(),
+)
+
 /** Parsed `/api/bootstrap` — feeds the settings sheet. */
 data class Bootstrap(
     val user: User = User(),
@@ -99,8 +122,18 @@ data class Bootstrap(
     val personalities: List<PersonalityOption> = emptyList(),
     val voices: List<VoiceOption> = emptyList(),
     val capabilities: Capabilities = Capabilities(),
+    val connections: Connections = Connections(),
     val actionsOpen: Int = 0,
     val config: JsonObject? = null,
+)
+
+/** A saved chat session (persisted on socket close; Settings > History, Auto browse). */
+data class SavedSession(
+    val id: String,
+    val startedAt: Long,
+    val endedAt: Long,
+    val firstUserText: String,
+    val entryCount: Int,
 )
 
 /** Everything the UI renders; one immutable snapshot per change. */
@@ -116,6 +149,7 @@ data class UiState(
     val metrics: Metrics? = null,
     val bootstrap: Bootstrap? = null,
     val micRunning: Boolean = false,
+    val muted: Boolean = false, // mic muted via the composer toggle
     val micPermissionNeeded: Boolean = false,
     val holding: Boolean = false, // push-to-talk active
     val serverError: String = "", // fatal-ish banner (auth expired, unreachable server…)

@@ -216,6 +216,11 @@ async def auth_gate(request: Request, call_next):
     request.state.user = user
     if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
         return await call_next(request)
+    # /oauth/google/start accepts the otto_session token as ?session=… (the Android
+    # app opens it in the system browser, which has no cookie); the route
+    # authenticates that token itself.
+    if path == "/oauth/google/start" and request.query_params.get("session"):
+        return await call_next(request)
     if user is None:
         # pages redirect to the login screen, API calls answer 401 so clients can react
         is_page = not path.startswith(("/api/", "/oauth/", "/ws"))
@@ -462,6 +467,50 @@ async def disconnect_google(request: Request) -> dict[str, Any]:
     return state.connections(user)
 
 
+@app.post("/api/connections/google/code")
+async def connect_google_code(request: Request) -> dict[str, Any]:
+    """Android flow: the app gets an AccountManager server-auth code and posts
+    it here; the server finishes the exchange and stores the credentials."""
+    state = state_of(request)
+    user = require_user(request)
+    payload = await request.json()
+    code = str(payload.get("code") or "").strip()
+    if not code:
+        raise HTTPException(400, "missing code")
+    try:
+        token_json, email, scopes = await asyncio.to_thread(state.google_oauth.exchange_server_code, code)
+    except GoogleOAuthError as exc:
+        # surfaced by the app as a toast; not stored as a connect failure
+        raise HTTPException(400, str(exc)) from exc
+    state.users.save_google(user.id, token_json, email=email, scopes=scopes)
+    state.google_oauth.clear_error(user.id)
+    log.info("google connected for %s (%s)", user.email, email or "unknown account")
+    return {"ok": True}
+
+
+@app.post("/api/connections/google/pkce")
+async def connect_google_pkce(request: Request) -> dict[str, Any]:
+    """Android PKCE flow: the app opens the custom-scheme consent screen and
+    posts the resulting code + verifier here; the server finishes the exchange
+    (no client secret — the Android-type client has none) and stores the creds."""
+    state = state_of(request)
+    user = require_user(request)
+    payload = await request.json()
+    code = str(payload.get("code") or "").strip()
+    code_verifier = str(payload.get("code_verifier") or "").strip()
+    if not code:
+        raise HTTPException(400, "missing code")
+    try:
+        token_json, email, scopes = await asyncio.to_thread(state.google_oauth.exchange_pkce, code, code_verifier)
+    except GoogleOAuthError as exc:
+        # surfaced by the app as a toast; not stored as a connect failure
+        raise HTTPException(400, str(exc)) from exc
+    state.users.save_google(user.id, token_json, email=email, scopes=scopes)
+    state.google_oauth.clear_error(user.id)
+    log.info("google connected for %s (%s)", user.email, email or "unknown account")
+    return {"ok": True}
+
+
 @app.post("/api/connections/slack")
 async def connect_slack(request: Request) -> dict[str, Any]:
     state = state_of(request)
@@ -530,13 +579,25 @@ async def update_action(request: Request, action_id: str) -> dict[str, Any]:
 # Google OAuth
 # ---------------------------------------------------------------------------
 @app.get("/oauth/google/start")
-async def google_start(request: Request) -> Response:
+async def google_start(request: Request, session: str = "") -> Response:
     state = state_of(request)
-    user = require_user(request)
+    # The Android app opens this URL in the system browser, where our otto_session
+    # cookie doesn't exist, so the token can ride in as ?session=… instead; the
+    # web client keeps using the cookie (the query param simply overrides it).
+    token = session or request.cookies.get(SESSION_COOKIE)
+    user = state.users.user_for_token(token) if token else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not signed in")
     if not state.google_oauth.configured:
         raise HTTPException(400, "Google OAuth client is not configured (see docs/AUTH.md)")
     url = state.google_oauth.authorization_url(state.google_oauth.new_state(user.id))
-    return RedirectResponse(url, status_code=302)
+    response = RedirectResponse(url, status_code=302)
+    # The system browser had no cookie, so bind it to this session now: it
+    # carries the session through Google's round-trip and the callback that
+    # re-authenticates via the cookie.
+    if session:
+        set_session_cookie(response, token, secure=request.url.scheme == "https")
+    return response
 
 
 @app.get("/oauth/google/callback")

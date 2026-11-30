@@ -86,7 +86,16 @@ git-ignored; AS creates its own pointing at its SDK.
 
 ## Run
 
-1. Start the server on your machine as usual (`make server` or `make dev`).
+1. Start the server **bound to the LAN**, not just loopback — the default
+   `make server` / `make dev` listens on `127.0.0.1:8800`, which the phone
+   cannot reach:
+
+   ```bash
+   OTTO_HOST=0.0.0.0 make dev      # or: OTTO_HOST=0.0.0.0 make server
+   ```
+
+   (Or set `OTTO_HOST=0.0.0.0` in `.env`. Check with `curl http://<lan-ip>:8800/api/health`
+   from another machine before blaming the app.)
 2. On the phone, open Otto, set the server address — the machine's LAN IP, e.g.
    `http://192.168.1.20:8800` (`10.0.2.2:8800` is the default, which works from
    the emulator). Cleartext HTTP is allowed for LAN use; use HTTPS if you expose

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
  */
 data class AppSettings(
     val serverUrl: String = "http://10.0.2.2:8800",
+    val lunarouteApiKey: String = "", // pushed to the server as "lunaroute_api_key"
     val token: String? = null, // otto_session cookie value
     val email: String = "",
     val name: String = "",
@@ -34,6 +35,7 @@ data class AppSettings(
     val parallelAgents: Boolean = false,
     val backgroundModel: Boolean = false,
     // listening
+    val muted: Boolean = false, // mic muted via the composer toggle (web `muted`)
     val sensitivity: Int = 55,
     val silenceMs: Int = 550,
     val interruptMs: Int = 250,
@@ -66,6 +68,7 @@ class SettingsStore(context: Context) {
             val o = json.parseToJsonElement(raw).jsonObject
             AppSettings(
                 serverUrl = str(o, "serverUrl", "http://10.0.2.2:8800"),
+                lunarouteApiKey = str(o, "lunarouteApiKey", ""),
                 token = str(o, "token", "").ifEmpty { null },
                 email = str(o, "email", ""),
                 name = str(o, "name", ""),
@@ -77,6 +80,7 @@ class SettingsStore(context: Context) {
                 sttModel = str(o, "sttModel", ""),
                 parallelAgents = bool(o, "parallelAgents", false),
                 backgroundModel = bool(o, "backgroundModel", false),
+                muted = bool(o, "muted", false),
                 sensitivity = int(o, "sensitivity", 55),
                 silenceMs = int(o, "silenceMs", 550),
                 interruptMs = int(o, "interruptMs", 250),
@@ -91,6 +95,7 @@ class SettingsStore(context: Context) {
     private fun persist(s: AppSettings) {
         val o = buildJsonObject {
             put("serverUrl", s.serverUrl)
+            put("lunarouteApiKey", s.lunarouteApiKey)
             put("token", s.token ?: "")
             put("email", s.email)
             put("name", s.name)
@@ -102,6 +107,7 @@ class SettingsStore(context: Context) {
             put("sttModel", s.sttModel)
             put("parallelAgents", s.parallelAgents)
             put("backgroundModel", s.backgroundModel)
+            put("muted", s.muted)
             put("sensitivity", s.sensitivity)
             put("silenceMs", s.silenceMs)
             put("interruptMs", s.interruptMs)

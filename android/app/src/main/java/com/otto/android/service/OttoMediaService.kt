@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
 import android.os.Bundle
 import android.support.v4.media.MediaBrowserCompat
@@ -22,9 +24,13 @@ import androidx.media.MediaBrowserServiceCompat
 import com.otto.android.MainActivity
 import com.otto.android.OttoApplication
 import com.otto.android.R
+import com.otto.android.core.ConfirmEntry
 import com.otto.android.core.ConnState
 import com.otto.android.core.Phase
 import com.otto.android.core.UiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,8 +45,8 @@ import kotlinx.coroutines.launch
  *    the phone screen is off, posting an ongoing notification with Listen /
  *    Stop turn / End session actions.
  * 2. The **Android Auto media app** — a MediaBrowserServiceCompat so the car's
- *    head unit can browse a single "Talk to Otto" item and map its Play/Pause
- *    buttons onto Otto's turn-taking (Play = interrupt + listen).
+ *    head unit can browse Otto (talk, pending actions, saved sessions) and map
+ *    its Play/Pause buttons onto the mic's mute/unmute (Play = unmute).
  *
  * Android Auto may bind to this service *after the process was killed*, in which
  * case we get onCreate with no start command: browse-only mode. Never call
@@ -64,27 +70,22 @@ class OttoMediaService : MediaBrowserServiceCompat() {
         session = MediaSessionCompat(this, "Otto")
         session.setCallback(object : MediaSessionCompat.Callback() {
             override fun onPlay() {
-                // The car's Play button: make sure the mic is live, then take the floor.
+                // The car's Play button is the mic's unmute — the user's primary
+                // in-car control. toggleMute() unmutes and starts the mic.
                 try {
-                    if (ContextCompat.checkSelfPermission(
-                            this@OttoMediaService, Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED &&
-                        !client.state.value.micRunning
-                    ) {
-                        client.startMic()
-                    }
+                    if (client.state.value.muted) client.toggleMute()
                 } catch (e: Exception) {
                     // Never crash the binder thread Auto is talking to.
                 }
-                client.listenNow()
             }
 
             override fun onPause() {
-                client.cancelTurn()
+                // Pause/Stop = mute: toggleMute() stops the mic and persists it.
+                if (!client.state.value.muted) client.toggleMute()
             }
 
             override fun onStop() {
-                client.cancelTurn()
+                if (!client.state.value.muted) client.toggleMute()
             }
         })
         session.isActive = true
@@ -101,13 +102,13 @@ class OttoMediaService : MediaBrowserServiceCompat() {
 
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope.launch {
-            // Every (conn, phase, micRunning, caption, serverError) change updates
+            // Every (conn, phase, muted, caption, serverError) change updates
             // the Auto browse row metadata, the playback state, and the notification.
             client.state
                 .distinctUntilChanged { old, new ->
                     old.conn == new.conn &&
                         old.phase == new.phase &&
-                        old.micRunning == new.micRunning &&
+                        old.muted == new.muted &&
                         old.caption == new.caption &&
                         old.serverError == new.serverError
                 }
@@ -164,33 +165,31 @@ class OttoMediaService : MediaBrowserServiceCompat() {
         } else {
             "${phaseLabel(state)} — ${state.caption}"
         }
+        val art = phaseBitmap(this, state.phase)
         session.setMetadata(
             MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, "Otto")
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, "Otto")
                 .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle)
+                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
                 .build()
         )
 
-        val playing = state.phase == Phase.SPEAKING || state.phase == Phase.THINKING
+        // Play/Pause tracks the mic mute, not audio playback: muted car buttons
+        // should read as paused, a live mic as playing.
         val playbackState = when {
             state.conn == ConnState.OFFLINE -> PlaybackStateCompat.STATE_STOPPED
-            playing -> PlaybackStateCompat.STATE_PLAYING
-            else -> PlaybackStateCompat.STATE_PAUSED
-        }
-        val actions = if (playing) {
-            PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_STOP
-        } else {
-            PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                PlaybackStateCompat.ACTION_PLAY or
-                PlaybackStateCompat.ACTION_STOP
+            state.muted -> PlaybackStateCompat.STATE_PAUSED
+            else -> PlaybackStateCompat.STATE_PLAYING
         }
         session.setPlaybackState(
             PlaybackStateCompat.Builder()
-                .setActions(actions)
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_STOP
+                )
                 .setState(playbackState, 0, 1f)
                 .build()
         )
@@ -269,6 +268,7 @@ class OttoMediaService : MediaBrowserServiceCompat() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_otto)
+            .setLargeIcon(phaseBitmap(this, state.phase))
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(phaseLabel(state))
             .setOnlyAlertOnce(true)
@@ -290,24 +290,81 @@ class OttoMediaService : MediaBrowserServiceCompat() {
     ): BrowserRoot = BrowserRoot(ROOT_ID, null)
 
     override fun onLoadChildren(parentId: String, result: Result<List<MediaBrowserCompat.MediaItem>>) {
-        if (parentId == ROOT_ID) {
-            val description = MediaDescriptionCompat.Builder()
-                .setMediaId("talk")
-                .setTitle(getString(R.string.media_item_talk))
-                .setDescription(phaseLabel(client.state.value))
-                .build()
-            result.sendResult(
-                listOf(
-                    MediaBrowserCompat.MediaItem(
-                        description,
-                        MediaBrowserCompat.MediaItem.FLAG_PLAYABLE or
-                            MediaBrowserCompat.MediaItem.FLAG_BROWSABLE,
-                    )
-                )
+        val items: List<MediaBrowserCompat.MediaItem> = when (parentId) {
+            ROOT_ID -> listOf(
+                MediaBrowserCompat.MediaItem(
+                    MediaDescriptionCompat.Builder()
+                        .setMediaId("talk")
+                        .setTitle(getString(R.string.media_item_talk))
+                        .setDescription(phaseLabel(client.state.value))
+                        .build(),
+                    MediaBrowserCompat.MediaItem.FLAG_PLAYABLE or
+                        MediaBrowserCompat.MediaItem.FLAG_BROWSABLE,
+                ),
+                MediaBrowserCompat.MediaItem(
+                    MediaDescriptionCompat.Builder()
+                        .setMediaId(ACTIONS_ID)
+                        .setTitle(getString(R.string.media_folder_actions))
+                        .setIconBitmap(smallIconBitmap())
+                        .build(),
+                    MediaBrowserCompat.MediaItem.FLAG_BROWSABLE,
+                ),
+                MediaBrowserCompat.MediaItem(
+                    MediaDescriptionCompat.Builder()
+                        .setMediaId(SESSIONS_ID)
+                        .setTitle(getString(R.string.media_folder_sessions))
+                        .build(),
+                    MediaBrowserCompat.MediaItem.FLAG_BROWSABLE,
+                ),
             )
-        } else {
-            result.sendResult(null)
+            ACTIONS_ID -> {
+                // The pending confirmations; answering needs the app's danger-aware
+                // buttons, so these rows are display-only pointers.
+                val pending = client.state.value.entries
+                    .filterIsInstance<ConfirmEntry>()
+                    .filter { !it.resolved }
+                if (pending.isEmpty()) {
+                    listOf(placeholder(ACTIONS_ID, getString(R.string.media_actions_placeholder)))
+                } else {
+                    pending.map { c ->
+                        MediaBrowserCompat.MediaItem(
+                            MediaDescriptionCompat.Builder()
+                                .setMediaId("$ACTIONS_ID/${c.confirmId}")
+                                .setTitle(c.summary.ifEmpty { c.name })
+                                .setDescription("Approve or deny in the app")
+                                .build(),
+                            0, // display-only
+                        )
+                    }
+                }
+            }
+            SESSIONS_ID -> {
+                val sessions = client.sessionHistory()
+                if (sessions.isEmpty()) {
+                    listOf(placeholder(SESSIONS_ID, getString(R.string.media_sessions_placeholder)))
+                } else {
+                    sessions.map { s ->
+                        val snippet = s.firstUserText.replace('\n', ' ').trim().take(60)
+                        MediaBrowserCompat.MediaItem(
+                            MediaDescriptionCompat.Builder()
+                                .setMediaId("$SESSIONS_ID/${s.id}")
+                                .setTitle(sessionDateFormat().format(Date(s.startedAt)))
+                                .setDescription(
+                                    if (snippet.isEmpty()) "${s.entryCount} messages"
+                                    else "$snippet — ${s.entryCount} messages"
+                                )
+                                .build(),
+                            0, // display-only
+                        )
+                    }
+                }
+            }
+            else -> {
+                result.sendResult(null)
+                return
+            }
         }
+        result.sendResult(items)
     }
 
     // ---------------------------------------------------------------- helpers
@@ -315,6 +372,30 @@ class OttoMediaService : MediaBrowserServiceCompat() {
     private fun micBlocked(state: UiState): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED || state.micPermissionNeeded
+
+    /** A non-interactive row Auto can still render (empty folders, saved sessions). */
+    private fun placeholder(parentId: String, title: String): MediaBrowserCompat.MediaItem =
+        MediaBrowserCompat.MediaItem(
+            MediaDescriptionCompat.Builder()
+                .setMediaId("$parentId/none")
+                .setTitle(title)
+                .build(),
+            0, // display-only
+        )
+
+    /** The status-bar icon as a bitmap — MediaDescriptionCompat's builder has
+     *  no icon-resource variant, only setIconBitmap/setIconUri. */
+    private fun smallIconBitmap(): Bitmap? {
+        val d = ContextCompat.getDrawable(this, R.drawable.ic_stat_otto) ?: return null
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        d.setBounds(0, 0, size, size)
+        d.draw(canvas)
+        return bmp
+    }
+
+    private fun sessionDateFormat() = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
 
     private fun phaseLabel(state: UiState): String = when {
         micBlocked(state) -> "Open Otto on your phone to talk"
@@ -334,6 +415,8 @@ class OttoMediaService : MediaBrowserServiceCompat() {
         private const val CHANNEL_ID = "otto_session"
         private const val NOTIF_ID = 42
         private const val ROOT_ID = "root"
+        private const val ACTIONS_ID = "actions"
+        private const val SESSIONS_ID = "sessions"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(

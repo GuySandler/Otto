@@ -17,7 +17,7 @@ It is a *harness*: the model, the voice, the persona and the toolset are all swa
                         └──────────┼───────────────┼───────────────────┘
                     Lunaroute      │               │  local GPU 1
               ┌────────────────────▼──┐   ┌────────▼─────────────────┐
-              │ parakeet-tdt-0.6b-v3  │   │ Qwen3-TTS-12Hz-1.7B      │
+              │ whisper-large-v3  │   │ Qwen3-TTS-12Hz-1.7B      │
               │ deepseek-4.1-flash    │   │ CustomVoice, streaming   │
               │ (any model you pick)  │   │ ~130 ms to first audio   │
               └───────────────────────┘   └──────────────────────────┘
@@ -27,7 +27,7 @@ It is a *harness*: the model, the voice, the persona and the toolset are all swa
 
 | Behaviour | How it is implemented |
 |---|---|
-| **Natural turn-taking** | The browser runs an energy VAD with an adaptive noise floor; it sends `utterance.start` / `utterance.end` around real speech and streams 16 kHz PCM in between. The server transcribes only complete utterances (`parakeet-tdt-0.6b-v3`), so there are no half-word hypotheses in the model's context. |
+| **Natural turn-taking** | The browser runs an energy VAD with an adaptive noise floor; it sends `utterance.start` / `utterance.end` around real speech and streams 16 kHz PCM in between. The server transcribes only complete utterances (`whisper-large-v3`), so there are no half-word hypotheses in the model's context. |
 | **Barge-in** | The mic stays live while Otto talks. Speech onset → the browser stops playback *synchronously* and sends `barge_in` → the server aborts the LLM stream, cancels queued TTS segments, flushes the client audio buffer (`cancel.audio`), and goes back to listening — typically within ~100 ms. |
 | **Low latency** | Streaming everywhere: model tokens → sentence segmentation → per-sentence TTS → per-chunk PCM pushed the instant it exists. The first chunk is cut aggressively (comma, or ~60 chars) so audio starts before the first sentence is finished. Local voice: **~180–290 ms** to first audio, RTF ≈ 0.42 on an RTX 5060 Ti. A short hedge ("Mm.") covers a model that is slow to start, so silence never stretches past ~1.3 s. |
 | **Tools live** | Tools are called mid-turn; the model can speak, call a tool, and keep talking. If a tool is slower than 250 ms and nothing has been said yet, Otto speaks a human filler ("Let me check.") instead of going silent. |
@@ -83,9 +83,10 @@ Practical consequences:
 ## Quick start
 
 ```bash
-cp .env.example .env          # add LUNAROUTE_API_KEY (+ Slack/Google if you want those tools)
-make setup                    # app venv + GPU TTS venv (torch cu128 + faster-qwen3-tts)
-make dev                      # starts Qwen3-TTS on GPU 1 and Otto on :8800
+make setup                    # app venv + deps (fast — no torch, no GPU needed)
+make setup-tts                # local voice env (torch cu128 + chatterbox/qwen3-tts, ~7 GB)
+make env                      # create .env, then add LUNAROUTE_API_KEY (+ Google/Slack)
+make dev                      # starts the voice on :8801 and Otto on :8800
 ```
 
 Open **http://127.0.0.1:8800**, create an account (email + password, stored locally in
@@ -93,21 +94,26 @@ Open **http://127.0.0.1:8800**, create an account (email + password, stored loca
 **Settings → Connections** — “Connect Google” is a normal Google consent flow, so each user's mail
 stays theirs.
 
-Requirements: Python 3.12, `uv`, ffmpeg, a CUDA GPU (the TTS service pins itself to
-`CUDA_VISIBLE_DEVICES=1` by default — edit `OTTO_TTS_GPU` to change that).
+Requirements: Python 3.12, `uv`, and a CUDA GPU for the local voice (the TTS service pins itself to
+`CUDA_VISIBLE_DEVICES=1` — edit `OTTO_TTS_GPU` to move it); `ffmpeg` is only needed by
+`scripts/voice_check.py`. Check your machine with `make doctor`, and see
+**[docs/SETUP.md](docs/SETUP.md)** for the step-by-step version, the no-GPU path and troubleshooting.
 
 Run the two services separately if you prefer:
 
 ```bash
-make tts        # local Qwen3-TTS  → http://127.0.0.1:8801
-make server     # Otto harness     → http://127.0.0.1:8800
+make tts        # local voice     → http://127.0.0.1:8801
+make server     # Otto harness    → http://127.0.0.1:8800
 ```
+
+No GPU? `OTTO_TTS_ENABLED=false make server` runs text-only, and `make tts-mock` serves a synthetic
+voice so the audio path still works (mock mode needs no torch and no GPU).
 
 ## How a turn works
 
 1. **Speech in.** Browser VAD opens an utterance, streams PCM16@16 kHz, closes it after ~550 ms
    of silence. (While the user talks, the server also emits best-effort `stt.partial` captions.)
-2. **Transcribe.** Lunaroute `parakeet-tdt-0.6b-v3`, ~150 ms for a sentence. Utterances shorter
+2. **Transcribe.** Lunaroute `whisper-large-v3`, ~0.5–0.9 s per utterance. Utterances shorter
    than 220 ms are discarded.
 3. **Think & speak.** One streaming chat-completions call to `deepseek-4.1-flash` with the tool
    schemas attached. Text deltas go two places at once: the transcript in the browser, and a
@@ -314,20 +320,22 @@ that expose the same `TOOLS` list.
 |---|---|---|
 | `LUNAROUTE_API_KEY` | – | required for STT + the model |
 | `LUNAROUTE_BASE_URL` | `https://gw.lunaroute.com/v1` | OpenAI-compatible gateway |
-| `OTTO_STT_MODEL` | `parakeet-tdt-0.6b-v3` | transcription model |
+| `OTTO_STT_MODEL` | `whisper-large-v3` | transcription model (`parakeet-tdt-0.6b-v3` is the fallback) |
 | `OTTO_LLM_MODEL` | `deepseek-4.1-flash` | default model (UI can switch) |
 | `OTTO_TTS_URL` | `http://127.0.0.1:8801` | local TTS service |
 | `OTTO_TTS_ENABLED` | `true` | `false` → text-only mode |
-| `OTTO_TTS_MODEL` | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | local voice model |
+| `OTTO_TTS_BACKEND` | `chatterbox` | `chatterbox` (voice cloning) or `qwen` (streaming) |
+| `OTTO_TTS_MODEL` | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | voice model id used by the service |
 | `OTTO_TTS_GPU` | `1` | `CUDA_VISIBLE_DEVICES` for the TTS service |
-| `OTTO_TTS_TRIM_SILENCE` | `1` | trim the silence Qwen3-TTS puts around each segment |
+| `OTTO_TTS_TRIM_SILENCE` | `1` | trim the silence the model puts around each segment |
 | `OTTO_PARALLEL_AGENTS` | `false` | default for the *Parallel subagents* toggle |
+| `OTTO_BACKGROUND_MODEL` | `false` | default for the *Background model* toggle |
 | `OTTO_DB_PATH` | `data/otto.db` | users, sessions, per-user connection tokens |
 | `OTTO_PUBLIC_URL` | `http://127.0.0.1:8800` | base URL for links + the Google OAuth redirect |
-| `GOOGLE_CLIENT_SECRETS` / `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | `secrets/google_client.json` / – | the one OAuth client users sign in with |
-| `OTTO_BACKGROUND_MODEL` | `false` | default for the *Background model* toggle |
-| `GOOGLE_CLIENT_SECRETS` / `GOOGLE_TOKEN_PATH` | `secrets/google_client.json` / `secrets/google_token.json` | Google OAuth |
-| `SLACK_BOT_TOKEN` | – | Slack bot token |
+| `GOOGLE_CLIENT_SECRETS` (or `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`) | `secrets/google_client.json` / – | the one OAuth client users sign in with |
+| `GOOGLE_ANDROID_CLIENT_ID` | – | OAuth client id for the Android app only |
+| `GOOGLE_TOKEN_PATH` | `secrets/google_token.json` | legacy single-user token for `make google-auth` |
+| `SLACK_BOT_TOKEN` | – | server-wide Slack fallback token |
 
 `config/app.yaml` (behaviour): model list, timeouts, STT partials, TTS chunk sizes, endpoint
 silence, tool-iteration cap, history length, and the global speech rules. Everything is commented.
@@ -336,8 +344,10 @@ silence, tool-iteration cap, history length, and the global speech rules. Everyt
 
 1. Google Cloud Console → new project → enable **Gmail API** and **Google Calendar API**.
 2. OAuth consent screen → add yourself as a test user.
-3. Credentials → **Create credentials → OAuth client ID → Desktop app** → download the JSON to
-   `secrets/google_client.json`.
+3. Credentials → **Create credentials → OAuth client ID → Web application** → add the authorized
+   redirect URI `${OTTO_PUBLIC_URL}/oauth/google/callback` → download the JSON to
+   `secrets/google_client.json`. (*Desktop app* is only for `scripts/google_auth.py`, which has no
+   redirect path — see [docs/AUTH.md](docs/AUTH.md).)
 4. `make google-auth` — a browser opens, you consent, the token lands in `secrets/google_token.json`.
 
 Scopes requested: `gmail.modify`, `gmail.send`, `calendar.events`, `userinfo.email`.
@@ -351,7 +361,7 @@ channels you care about → put the `xoxb-…` token in `.env`.
 ## Testing
 
 ```bash
-make test                     # 67 unit tests: segmentation, protocol, tools, API, full harness with fakes
+make test                     # full suite: segmentation, protocol, tools, API, harness with fakes
 make smoke                    # end-to-end against a running server: answer + tool + barge-in
 ./.venv/bin/python scripts/voice_check.py --voice Aiden
                               # synth → transcribe → compare, to audition the voice
@@ -361,8 +371,8 @@ make smoke                    # end-to-end against a running server: answer + to
 creates a throwaway account and deletes it afterwards.
 
 `scripts/voice_check.py` is the fastest way to judge a voice or an `instruct` prompt: it speaks a
-few sentences, measures time-to-first-byte and RTF, then transcribes the result with parakeet and
-prints the match score, so "sounds human" and "is intelligible" are both checked in one command.
+few sentences, measures time-to-first-byte and RTF, then transcribes the result with the configured
+STT model and prints the match score, so "sounds human" and "is intelligible" are both checked in one command.
 
 `tests/test_session.py` runs the real harness against fake STT/LLM/TTS, so turn-taking,
 tool loops, confirmations, fillers, barge-in and history trimming are all covered without a GPU or
@@ -389,6 +399,7 @@ web/                 the whole front end (no build step): app, login, dashboard
 android/             native Android + Android Auto client (see android/README.md)
 config/              app.yaml + personalities/
 docs/PROTOCOL.md     exact wire protocol
+docs/SETUP.md        step-by-step: run Otto on your own machine
 scripts/             run_all.sh, run_tts.sh, google_auth.py, smoke_test.py
 ```
 
@@ -439,9 +450,9 @@ sure `OTTO_PUBLIC_URL + /oauth/google/callback` is registered as a redirect URI.
 Lunaroute. Pick another model or leave it off; jobs still run, just on the same model.
 
 **Answers feel slow to start** — check the metrics strip (debug mode on) *before* blaming the
-voice: `llm_ttft_ms` is usually the culprit, `first_audio_ms` rarely is. Try
-`OTTO_STT_MODEL=whisper-large-v3`, lower `turn_taking.first_token_filler_ms`, or pick a different
-model in the settings drawer.
+voice: `llm_ttft_ms` is usually the culprit, `first_audio_ms` rarely is. Lower `turn_taking.first_token_filler_ms`, try
+`OTTO_STT_MODEL=parakeet-tdt-0.6b-v3` if whisper is slow on your gateway, or pick a different model
+in the settings drawer.
 
 **The UI says "speaking" while nothing plays** — the browser only reports `playback.idle` after
 every scheduled buffer is finished; if it never arrives, the tab was backgrounded and Chrome
@@ -454,5 +465,5 @@ throttled the audio clock.
   front) before exposing it.
 - One conversation per websocket; history lives in memory (trimmed to `history_turns`).
 - TTS runs one utterance at a time on one GPU; a second barge-in simply cancels the first.
-- Transcription is utterance-level (parakeet is not a streaming model); live captions are
+- Transcription is utterance-level (the STT model is not a streaming model); live captions are
   best-effort re-transcriptions of the growing buffer.

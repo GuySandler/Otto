@@ -46,7 +46,7 @@ class RouterLLM:
                 return answer
         return "nothing found"
 
-    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None):
+    async def stream(self, messages, *, model, tools=None, temperature=0.7, max_tokens=500, extra_body=None, api_key=None):
         self.calls.append([dict(m) for m in messages])
         if self.calls[-1] and self.calls[-1][0].get("role") == "system" and "focused research assistant" in str(self.calls[-1][0].get("content")):
             text = self._reply(messages)
@@ -57,7 +57,7 @@ class RouterLLM:
         for item in script:
             yield item
 
-    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0):
+    async def complete(self, messages, *, model, max_tokens=16, temperature=0.0, api_key=None):
         return "APPROVE"
 
     async def models(self, *, refresh: bool = False):

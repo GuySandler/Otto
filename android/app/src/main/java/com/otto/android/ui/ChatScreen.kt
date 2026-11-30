@@ -1,8 +1,6 @@
 package com.otto.android.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,19 +10,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,8 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,18 +56,19 @@ import com.otto.android.ui.theme.OttoColors
  * State arrives as an immutable snapshot; this screen never collects flows itself.
  */
 @Composable
-fun ChatScreen(client: OttoClient, state: UiState, onSignOut: () -> Unit) {
+fun ChatScreen(
+    client: OttoClient,
+    state: UiState,
+    onSignOut: () -> Unit,
+) {
     var showSettings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
-    var micPressed by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // auto-scroll as the transcript grows
     LaunchedEffect(state.entries.size) {
         if (state.entries.isNotEmpty()) listState.animateScrollToItem(state.entries.size - 1)
     }
-
-    val speaking = state.phase == Phase.SPEAKING
 
     // while a confirmation is pending, pin the latest unresolved card above the composer
     val pinnedConfirm = remember(state.entries, state.phase) {
@@ -84,7 +80,8 @@ fun ChatScreen(client: OttoClient, state: UiState, onSignOut: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize().background(OttoColors.BG)) {
-        Column(Modifier.fillMaxSize()) {
+        // edge-to-edge: keep the top bar below the system status bar
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
             // ---------------------------------------------------------- top bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -154,9 +151,9 @@ fun ChatScreen(client: OttoClient, state: UiState, onSignOut: () -> Unit) {
                         EntryView(client, entry)
                     }
                 }
-                if (state.entries.isEmpty()) {
+                if (state.entries.isEmpty() && state.muted) {
                     Text(
-                        "Hold the mic and talk",
+                        "Muted — tap the mic icon to unmute",
                         color = OttoColors.DIM,
                         fontSize = 14.sp,
                         modifier = Modifier.align(Alignment.Center),
@@ -186,62 +183,19 @@ fun ChatScreen(client: OttoClient, state: UiState, onSignOut: () -> Unit) {
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                // big circular button: push-to-talk while idle, Stop while speaking
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(if (micPressed) OttoColors.SURFACE2 else OttoColors.SURFACE)
-                        .border(
-                            1.dp,
-                            when {
-                                speaking -> OttoColors.ACCENT
-                                micPressed -> OttoColors.ACCENT
-                                else -> OttoColors.LINE
-                            },
-                            CircleShape,
-                        )
-                        .pointerInput(speaking) {
-                            detectTapGestures(
-                                onPress = {
-                                    if (speaking) {
-                                        client.cancelTurn()
-                                    } else {
-                                        micPressed = true
-                                        client.holdStart()
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            micPressed = false
-                                            client.holdEnd()
-                                        }
-                                    }
-                                },
-                            )
-                        },
-                ) {
-                    if (speaking) {
-                        Icon(
-                            Icons.Filled.Stop,
-                            contentDescription = "Stop",
-                            tint = OttoColors.ACCENT,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.Mic,
-                            contentDescription = "Hold to talk",
-                            tint = if (micPressed) OttoColors.ACCENT else OttoColors.TEXT,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
+                // mic mute toggle (web composer's mic-btn): Mic when live, MicOff when muted
+                val micLive = state.micRunning && !state.muted
+                IconButton(onClick = { client.toggleMute() }) {
+                    Icon(
+                        if (micLive) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        contentDescription = if (micLive) "Mute microphone" else "Unmute microphone",
+                        tint = if (micLive) OttoColors.ACCENT else OttoColors.DIM,
+                    )
                 }
-                Spacer(Modifier.width(10.dp))
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text("Type or hold the mic…", color = OttoColors.DIM) },
+                    placeholder = { Text("Type a message…", color = OttoColors.DIM) },
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = OttoColors.SURFACE,

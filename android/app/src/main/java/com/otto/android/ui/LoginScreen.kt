@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +47,7 @@ import kotlinx.coroutines.launch
 fun LoginScreen(
     initialServerUrl: String,
     api: OttoApi,
-    onAuthed: (token: String, user: User) -> Unit,
+    onAuthed: (token: String, user: User, serverUrl: String) -> Unit,
 ) {
     var serverUrl by remember { mutableStateOf(initialServerUrl) }
     var email by remember { mutableStateOf("") }
@@ -82,7 +83,7 @@ fun LoginScreen(
                     if (signup) api.signup(server, mail, pass, person) else api.login(server, mail, pass)
                 if (!authed) {
                     authed = true
-                    onAuthed(token, user)
+                    onAuthed(token, user, api.baseUrl(server))
                 }
             } catch (e: OttoApi.ApiError) {
                 error = e.message ?: "That didn't work."
@@ -100,6 +101,7 @@ fun LoginScreen(
                 .align(Alignment.Center)
                 .widthIn(max = 360.dp)
                 .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 32.dp),
         ) {
             Text("Otto", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = OttoColors.TEXT)
