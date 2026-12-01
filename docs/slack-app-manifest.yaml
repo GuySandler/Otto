@@ -1,0 +1,62 @@
+# Otto — Slack app manifest (user-token mode: Otto acts as *you*)
+#
+#   api.slack.com/apps → Create New App → From an app manifest → pick your workspace
+#   → paste this file → Next → Create → Install App → Allow
+#   → OAuth & Permissions → copy the "User OAuth Token" (xoxp-…)
+#   → Otto: Settings → Connections → Slack → paste → save
+#
+# Why user scopes and not bot scopes: Otto's slack_search calls search.messages,
+# which Slack only serves to user tokens. With these scopes every read is bounded
+# by what you yourself can see, and chat.postMessage posts as you — no bot
+# identity, no "sent via Otto" tag, and no chat:write.customize needed.
+#
+# Keep Token Rotation OFF (set below): Otto stores a plain token with no refresh
+# flow, so a rotating token would stop working within ~12 hours.
+
+display_information:
+  name: Otto
+  description: Personal assistant — reads, searches and posts as you.
+  background_color: "#111114"
+
+oauth_config:
+  scopes:
+    user:
+      # post messages and thread replies        → chat.postMessage
+      - chat:write
+      # channel name ↔ id, public + private     → conversations.list
+      - channels:read
+      - groups:read
+      # read a channel's messages               → conversations.history
+      - channels:history
+      - groups:history
+      # search.messages — user tokens only, this is the whole point
+      - search:read
+      # resolve display names and emails        → users.list
+      - users:read
+      - users:read.email
+      # Optional: let Otto read your DMs. Leave commented out unless you want that.
+      # - im:history
+      # - mpim:history
+
+    # Optional bot identity — uncomment this AND `features` below if you want a
+    # distinct "Otto" bot in shared channels instead of speaking as yourself.
+    # Otto keeps ONE Slack token per account, so you would paste the xoxb- token.
+    # bot:
+    #   - chat:write
+    #   - channels:read
+    #   - channels:history
+    #   - groups:read
+    #   - groups:history
+    #   - users:read
+    #   - users:read.email
+
+settings:
+  token_rotation_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  is_hosted: false
+
+# features:
+#   bot_user:
+#     display_name: Otto
+#     always_online: false

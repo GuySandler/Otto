@@ -59,6 +59,12 @@ turns as quiet bubbles, Otto's as plain text (no bubbles, no avatars, no timesta
 confirmations and background jobs are the only things with a surface, and they are 1 px bordered and
 muted, not colourful cards.
 
+All tool calls of one stretch of a turn collapse into a **single** row — `2 tool calls · #design: 412
+messages over 3 day(s) · 624 ms` — with one compact line per call inside it, each expandable for its
+own argument list, payload and summary. A failed tool opens itself so the error is never hidden. The
+"reasoning…" line belongs to the model, so it disappears the moment a tool starts and comes back if
+the model resumes thinking afterwards.
+
 * **Top bar** — wordmark + live dot, connection pill, account avatar (email, Settings, Connections,
   Sign out).
 * **Composer** — pill at the bottom: mic (becomes Stop while speaking), text field, send arrow.
@@ -97,8 +103,10 @@ Practical consequences:
 
 ## How a turn works
 
-1. **Speech in.** Browser VAD opens an utterance, streams PCM16@16 kHz, closes it after ~550 ms
-   of silence. (While the user talks, the server also emits best-effort `stt.partial` captions.)
+1. **Speech in.** Browser VAD opens an utterance, streams PCM16@16 kHz, closes it after ~750 ms
+   of silence — and that budget grows as the turn goes on (+95 ms per spoken second, +220 ms for
+   every pause already survived), so someone who talks slowly with thinking pauses is not cut off.
+   (While the user talks, the server also emits best-effort `stt.partial` captions.)
 2. **Transcribe.** Lunaroute `whisper-large-v3`, ~0.5–0.9 s per utterance. Utterances shorter
    than 220 ms are discarded.
 3. **Think & speak.** One streaming chat-completions call to `deepseek-4.1-flash` with the tool
@@ -204,6 +212,17 @@ Both toggles are per-session, persisted in the browser and in `data/config.json`
 what the model can *see*: with subagents off, `delegate_task` is not in the tool schema at all, so
 the model cannot hallucinate a fan-out it does not have.
 
+## Conversations
+
+Every turn autosaves the thread (`conversations` table in `data/otto.db`) under a title derived from
+its first thing said. The model can then work the archive by voice, with the usual spoken
+confirmation before anything changes: `conversation_list` reads back the recent threads,
+`conversation_new` starts a fresh one (the current one is saved first), `conversation_resume` picks
+an old thread back up — by title *or* by something said inside it, so "go back to the one about the
+invoices" works — and `conversation_end` archives the current thread and clears the stage. Resuming
+never loses the thread you are in: it is saved before the switch, and the restored history is
+sanitised so a provider never sees an unanswered tool call.
+
 ## Conversation memory (why "that event" works)
 
 Every tool result that carries ids (emails, events, drafts, Slack messages) is recorded in
@@ -225,7 +244,9 @@ resolve it server-side against the same memory, so the model has a second way to
 - Accounts are local and minimal: no email verification, no password reset. Signups are open to
   anyone who can reach the port, so keep it on `127.0.0.1` (or put an authenticating proxy in
   front) before exposing it.
-- One conversation per websocket; history lives in memory (trimmed to `history_turns`).
+- One live conversation per websocket. History is trimmed to `history_turns` in the prompt, and the
+  whole thread autosaves to `data/otto.db` after every turn — so a reload, a restart or an explicit
+  "start a new conversation" never loses it (see [TOOLS.md](TOOLS.md#conversations)).
 - TTS runs one utterance at a time on one GPU; a second barge-in simply cancels the first.
 - Transcription is utterance-level (the STT model is not a streaming model); live captions are
   best-effort re-transcriptions of the growing buffer.

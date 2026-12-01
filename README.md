@@ -1,13 +1,19 @@
 # Otto
 
-A voice assistant for your car.
+A voice assistant for your car and a hands-free agent.
 
-Otto listens continuously, answers out loud in a local GPU voice, and uses real tools like Gmail,
-Google Calendar, and Slack. The model, the voice, the persona and the toolset are all swappable.
+This is currently an MVP
 
 Android and web UI builds provided
 
-You will most likely not be able to run this as-is since most people do not have a lunaroute account. Here is a video demo [link](https://drive.google.com/file/d/1ZcwiPj9zMTMFPBOdCWqLArmmkj1gxMjD/view?usp=sharing)
+Current tools available are memory, google calendar, gmail, and slack. but the engine is modular and any tool can easily be added, removed, and modified
+
+You will most likely not be able to run this as-is since most people do not have a lunaroute account. Here are some demos: 
+
+- simple calendar tool: [link](https://drive.google.com/file/d/1ZcwiPj9zMTMFPBOdCWqLArmmkj1gxMjD/view?usp=sharing)
+- Combination: [link](https://drive.google.com/file/d/1LYrgVyTmVxohHYV9tIY0O6kOOjbY3eX8/view?usp=sharing)
+
+tts needs some work but that is a self hosting thing and me refusing to pay an API
 
 ## Quick start
 
@@ -73,6 +79,11 @@ All of it by hand is fine too — `python -m uvicorn otto.main:app --port 8800` 
   deep links; results survive a closed tab.
 * **Background work and subagents** — long jobs run detached and announce out loud when done; a
   toggle lets Otto fan one question out to six read-only loops (four at a time).
+* **Memory you can edit** — `remember` / `recall` keep small facts per account, and `update_note`
+  / `forget` (confirmed) fix or drop them — no "it remembers the wrong thing forever".
+* **Saved conversations** — every thread autosaves; "start a new conversation", "go back to the
+  invoices one" and "end this" are confirmed out loud and then carried out (by title *or* by
+  something said inside the thread).
 * **Personalities** — one YAML file per persona (`config/personalities/`), editable in the UI, voice
   cloning from `voices/<name>.wav`.
 * **A phone client** — native Android app with an Android Auto media session, speaking the same wire

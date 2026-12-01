@@ -63,7 +63,33 @@ CREATE TABLE IF NOT EXISTS google_accounts (
     scopes     TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    messages   TEXT NOT NULL DEFAULT '[]',
+    archived   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS conversations_user_updated ON conversations(user_id, updated_at DESC);
 """
+
+
+def _restrict_perms(path: Path) -> None:
+    """This file holds per-user OAuth/Slack tokens in plain text — owner-only."""
+    targets = [path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")]
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        pass
+    for candidate in targets:
+        try:
+            if candidate.exists():
+                candidate.chmod(0o600)
+        except OSError:
+            pass
 
 
 class Database:
@@ -78,6 +104,7 @@ class Database:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(SCHEMA)
             self._conn.commit()
+        _restrict_perms(path)
 
     # ------------------------------------------------------------------ verbs
     def execute(self, sql: str, params: Iterable[Any] = ()) -> None:

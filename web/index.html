@@ -108,6 +108,12 @@
         <span class="mic-ring" aria-hidden="true"></span>
       </button>
 
+      <button type="button" class="stop" id="stop-btn" aria-label="Stop speaking" hidden>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2.2" />
+        </svg>
+      </button>
+
       <div class="meter" id="meter" aria-hidden="true"></div>
 
       <input class="text-input" id="text-input" type="text" placeholder="Message Otto…" enterkeyhint="send"
@@ -117,11 +123,6 @@
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"
              stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />
-        </svg>
-      </button>
-      <button type="button" class="stop" id="stop-btn" aria-label="Stop speaking" hidden>
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-          <rect x="6" y="6" width="12" height="12" rx="2.2" />
         </svg>
       </button>
     </form>
@@ -209,11 +210,13 @@
           <span class="conn-badge" id="slack-badge" data-state="off">Checking…</span>
         </div>
         <label class="field">
-          <span class="field-label">Bot token</span>
-          <input class="control" type="password" id="slack-token" placeholder="xoxb-…"
-                 autocomplete="off" spellcheck="false" aria-label="Slack bot token" />
+          <span class="field-label">Token</span>
+          <input class="control" type="password" id="slack-token" placeholder="xoxp-… (acts as you) or xoxb-…"
+                 autocomplete="off" spellcheck="false" aria-label="Slack token" />
         </label>
-        <p class="field-note" id="slack-note">Stored on the server; a saved token is never shown again.</p>
+        <p class="field-note" id="slack-note">User token (<code>xoxp-</code>) acts as you and can search;
+          bot token (<code>xoxb-</code>) only sees channels it was invited to. Stored on the server;
+          a saved token is never shown again.</p>
         <div class="field-row">
           <button type="button" class="btn" id="slack-save">Save</button>
           <button type="button" class="btn ghost" id="slack-remove" hidden>Remove</button>
@@ -231,13 +234,15 @@
         <span class="field-label">Thinking</span>
         <select class="control" id="set-thinking">
           <option value="">Model default</option>
+          <option value="none">None — fastest</option>
           <option value="minimal">Minimal</option>
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
         </select>
       </label>
-      <p class="field-note">Thinking trades answer quality for speed; the default comes from the server config.</p>
+      <p class="field-note">Thinking trades answer quality for speed; <em>None</em> turns reasoning off
+        entirely (lowest latency, recommended for voice).</p>
       <label class="field">
         <span class="field-label">Personality</span>
         <select class="control" id="set-personality"></select>
@@ -274,8 +279,8 @@
         <span class="range-ends"><span>noisy room</span><span>quiet room</span></span>
       </label>
       <label class="field range">
-        <span class="field-label">End of speech <b id="silence-value">550 ms</b></span>
-        <input type="range" id="set-silence" min="200" max="2000" step="25" />
+        <span class="field-label">End of speech <b id="silence-value">750 ms</b></span>
+        <input type="range" id="set-silence" min="250" max="2500" step="25" />
         <span class="range-ends"><span>quick replies</span><span>patience grows as you talk</span></span>
       </label>
       <label class="field range">
@@ -323,15 +328,17 @@
           <small>Show latency metrics and log protocol events to the console.</small>
         </span>
       </label>
-      <div class="status-chips">
-        <span class="badge" id="badge-model" title="Active model">model</span>
-        <span class="badge" id="badge-llm" title="Lunaroute API key" hidden>LLM</span>
-        <span class="badge" id="badge-tts" title="Local text-to-speech" hidden>Voice</span>
+      <div id="debug-panel" hidden>
+        <div class="status-chips">
+          <span class="badge" id="badge-model" title="Active model">model</span>
+          <span class="badge" id="badge-llm" title="Lunaroute API key" hidden>LLM</span>
+          <span class="badge" id="badge-tts" title="Local text-to-speech" hidden>Voice</span>
+        </div>
+        <div class="kv"><span>Session</span><code id="info-session">—</code></div>
+        <div class="kv"><span>Server</span><code id="info-version">—</code></div>
+        <div class="kv"><span>Mic</span><code id="info-mic">idle</code></div>
+        <button type="button" class="btn ghost" id="btn-reconnect">Reconnect socket</button>
       </div>
-      <div class="kv"><span>Session</span><code id="info-session">—</code></div>
-      <div class="kv"><span>Server</span><code id="info-version">—</code></div>
-      <div class="kv"><span>Mic</span><code id="info-mic">idle</code></div>
-      <button type="button" class="btn ghost" id="btn-reconnect">Reconnect socket</button>
     </section>
   </div>
 </aside>

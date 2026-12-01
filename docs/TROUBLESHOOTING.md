@@ -30,8 +30,14 @@ button once. Check the connection pill is green and the TTS badge is up.
 **Gmail 403 / insufficient scope** — re-run `make google-auth` after enabling the APIs; the token
 file is cached, so delete `secrets/google_token.json` first.
 
-**Voice talks over me / cuts me off** — raise *end-of-speech* silence in settings, lower VAD
-sensitivity, or use headphones (echo cancellation is on, but speakers at high volume still leak).
+**Voice talks over me** — lower VAD sensitivity or use headphones (echo cancellation is on, but
+speakers at high volume still leak).
+
+**It cuts me off mid-sentence / transcribes half a thought** — end-of-speech is 750 ms by default and
+grows with the turn (95 ms per spoken second, 220 ms per pause survived), so slow, halting speech
+usually survives. If your room is loud enough that the VAD thinks your pauses are speech, raise
+**Listening → End of speech** to 1200–1600 ms; if it is the *transcript* that is short, the cause is
+on the server — `data/logs/server.log` shows the transcribed text and its length.
 
 **Sentences still sound seamed** — check `OTTO_TTS_TRIM_SILENCE=1` (default) and that
 `tts.min_chunk_chars` / `tts.coalesce_queue` are on in `config/app.yaml`; if you hear clicks
@@ -53,6 +59,17 @@ sure `OTTO_PUBLIC_URL + /oauth/google/callback` is registered as a redirect URI.
 
 **The background-model toggle is greyed out** — the selected model has no `*-background` sibling on
 Lunaroute. Pick another model or leave it off; jobs still run, just on the same model.
+
+**"Summarise the last N days of this channel" takes forever** — reading a busy channel message by
+message is the slow path: every `slack_read_channel` returns at most 500 messages and the transcript
+lands in the conversation. Use the digest tool instead ("summarise #design, last 3 days" →
+`slack_digest`), which returns a ~150-word brief from one call. Very large windows (thousands of
+messages) still take 30–40 s; run it as a background job if you want to keep talking. If Slack
+itself is slow, `403`/`429` lines in `data/logs/server.log` say which method was throttled.
+
+**Answers feel slow / the model rambles before speaking** — set **Settings → Conversation → Thinking →
+None**. That turns reasoning off at the template level (`enable_thinking: false`) and is the single
+biggest latency win for voice; *Model default* keeps the per-model effort from `config/app.yaml`.
 
 **Answers feel slow to start** — check the metrics strip (debug mode on) *before* blaming the
 voice: `llm_ttft_ms` is usually the culprit, `first_audio_ms` rarely is. Lower

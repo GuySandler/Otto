@@ -29,6 +29,7 @@ from .protocol import Config, decode_client
 from .session import Session
 from .settings import Settings, load_settings, set_current
 from .tools.base import ToolContext
+from .tools.conversations import Conversations
 from .tools.registry import ToolRegistry
 from .users import SESSION_COOKIE, AuthError, User, UserStore
 
@@ -58,6 +59,7 @@ class AppState:
         self.db = Database(settings.database_path)
         self.users = UserStore(self.db)
         self.actions = ActionStore(self.db)
+        self.conversations = Conversations(self.db)
         self.google_oauth = GoogleOAuth(settings, self.users)
         self.llm = LunarouteLLM(settings)
         self.stt = LunarouteSTT(settings)
@@ -700,6 +702,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         send_bytes=send_bytes,
         user_id=user.id,
         actions=state.actions,
+        conversations=state.conversations,
     )
     control: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 

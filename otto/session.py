@@ -278,10 +278,12 @@ class Session:
         send_bytes: Callable[[bytes], Awaitable[None]],
         user_id: str = "",
         actions: Any = None,
+        conversations: Any = None,
     ) -> None:
         self.id = session_id
         self.user_id = user_id
         self.actions = actions
+        self.conversations = conversations
         self.settings = settings
         self.llm = llm
         self.stt = stt
@@ -309,6 +311,10 @@ class Session:
         self._announce_task: asyncio.Task[None] | None = None
 
         self.messages: list[dict[str, Any]] = []
+        # a live conversation is one row in the conversations table; the title is
+        # derived from the first thing the user said and then kept
+        self.conversation_id: str = uuid.uuid4().hex[:12]
+        self.conversation_title: str = ""
         self._build_system_message()
 
         self.state: str = State.IDLE
@@ -436,13 +442,42 @@ class Session:
         return preview
 
     def _llm_extra(self) -> dict[str, Any]:
-        """Per-session request overrides — the Thinking selector in the UI."""
-        effort = (getattr(self.config, "reasoning_effort", "") or "").strip()
+        """Per-session request overrides — the Thinking selector in the UI.
+
+        ``none`` has to be expressed as a template switch, not an effort level:
+        the gateway rejects an empty ``reasoning_effort`` but honours
+        ``chat_template_kwargs.enable_thinking = false`` (and that is the only
+        thing that stops a thinking model from spending its budget on reasoning).
+        """
+        effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
+        if effort in {"none", "off", "false", "0"}:
+            return {"chat_template_kwargs": {"enable_thinking": False}}
         return {"reasoning_effort": effort} if effort else {}
 
     def _llm_api_key(self) -> str | None:
         """Per-session Lunaroute key pushed by the client, if any (else env fallback)."""
         return (getattr(self.config, "lunaroute_api_key", "") or "") or None
+
+    async def auxiliary_complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int = 512,
+        temperature: float = 0.2,
+    ) -> str:
+        """One non-streaming completion on the session's model.
+
+        Used by tools that have to read more than fits in the conversation (a
+        Slack digest over three days of messages): they summarise in parallel
+        chunks here, then hand the model a small result.
+        """
+        return await self.llm.complete(
+            messages,
+            model=self.config.model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            api_key=self._llm_api_key(),
+        )
 
     def apply_config(self, patch: dict[str, Any]) -> None:
         previous_personality = self.config.personality
@@ -858,6 +893,7 @@ class Session:
                 )
                 outcome = await self._execute_calls(token, tool_calls)
                 if outcome == "paused":
+                    self.autosave()
                     self._emit_metrics(started)
                     return
                 if token.cancelled:
@@ -865,6 +901,7 @@ class Session:
             await self.speech.drain()
             if token.cancelled:
                 return
+            self.autosave()
             self._emit_metrics(started)
             if self.state != State.AWAITING:
                 # the browser owns the end of the turn: it reports playback.idle
@@ -981,7 +1018,7 @@ class Session:
             if tool is None:
                 result = ToolResult(ok=False, error=f"Unknown tool '{call.name}'", summary="That tool does not exist.")
                 await self._emit_tool_result(call, result, ms=0)
-                self.messages.append(self._tool_message(call, result))
+                self._append_tool_message(call, result)
                 continue
 
             if tool.needs_confirmation(args):
@@ -1015,7 +1052,7 @@ class Session:
             if token.cancelled:
                 return "cancelled"
             await self._emit_tool_result(call, result, ms=ms)
-            self.messages.append(self._tool_message(call, result))
+            self._append_tool_message(call, result)
         return "done"
 
     async def _run_tool_with_filler(self, token: CancelToken, tool, args: dict[str, Any]) -> tuple[ToolResult, int]:
@@ -1178,7 +1215,7 @@ class Session:
         if approved and tool is not None:
             result, ms = await self._run_tool_with_filler(token, tool, pend.args)
             await self._emit_tool_result(pend.call, result, ms=ms)
-            self.messages.append(self._tool_message(pend.call, result))
+            self._append_tool_message(pend.call, result)
             if pend.remaining:
                 outcome = await self._execute_calls(token, pend.remaining)
                 if outcome == "paused":
@@ -1188,7 +1225,7 @@ class Session:
             for call in [pend.call] + list(pend.remaining):
                 result = ToolResult(ok=False, error="user_declined", summary=note)
                 await self._emit_tool_result(call, result, ms=0)
-                self.messages.append(self._tool_message(call, result))
+                self._append_tool_message(call, result)
         await self._run_turn(token)
 
     async def _drop_pending(self, *, reason: str) -> None:
@@ -1199,7 +1236,7 @@ class Session:
         await self.send({"type": ServerType.CONFIRM_RESOLVED, "id": pend.id, "approved": False})
         for call in [pend.call] + list(pend.remaining):
             result = ToolResult(ok=False, error="user_declined", summary=f"Cancelled: {reason}.")
-            self.messages.append(self._tool_message(call, result))
+            self._append_tool_message(call, result)
 
     # ---------------------------------------------------------------- barge-in
     async def on_barge_in(self) -> None:
@@ -1226,6 +1263,119 @@ class Session:
         await self._stop_partials()
         await self._stop_watchdog()
         await self._cancel_turn(notify=False, reason="session closed")
+
+    # ------------------------------------------------------------ conversations
+    def new_conversation(self) -> None:
+        """Start an empty conversation under a fresh id.
+
+        Everything but the persona is dropped; the system message is rebuilt from
+        the current personality/memory/MCP state, so a new conversation never
+        inherits the prompt of the one it replaced.
+        """
+        self.conversation_id = uuid.uuid4().hex[:12]
+        self.conversation_title = ""
+        self.messages = []
+        self._build_system_message()
+
+    def load_conversation(self, messages: list[dict[str, Any]], conversation_id: str, title: str = "") -> None:
+        """Replace the live history with a stored conversation.
+
+        The stored copy is deep-copied (json round-trip), so later mutation of the
+        live list can never reach into what a tool handed us. A stored system
+        message is dropped and the persona prompt rebuilt from the current
+        settings: resuming an old conversation must not resurrect an old
+        personality.
+        """
+        try:
+            restored = json.loads(json.dumps(messages, default=str))
+        except (TypeError, ValueError):
+            log.warning("conversation %s: unreadable history, starting empty", conversation_id)
+            restored = []
+        body = self._sane_history([m for m in restored if isinstance(m, dict) and m.get("role") != "system"])
+        self.conversation_id = conversation_id
+        self.conversation_title = title
+        self.messages = [{"role": "system", "content": ""}, *body]
+        self._build_system_message(replace=True)
+        self.trim_history()
+
+    def autosave(self) -> None:
+        """Persist the live conversation at the end of a turn.
+
+        Best effort by design: a missing or read-only database must never break a
+        turn. What is stored is the live (already trimmed) history — the thread as
+        Otto can still see it, not a full transcript the browser would have to
+        paginate later — minus the half-finished tool exchange of a turn that is
+        still waiting for a confirmation, which no provider would accept back.
+        """
+        if self.conversations is None or not self.user_id:
+            return
+        try:
+            saved = self.conversations.save(
+                self.user_id,
+                self.conversation_id,
+                self._sane_history(self.messages),
+                title=self.conversation_title,
+            )
+            self.conversation_title = saved.title
+        except Exception:  # noqa: BLE001 - autosave must never raise into the turn
+            log.exception("could not save conversation %s", self.conversation_id)
+
+    @staticmethod
+    def _sane_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Drop tool exchanges nobody finished.
+
+        A history saved mid-tool (the server stopped, the user barged in) starts or
+        ends with a ``tool`` message whose ``tool_calls`` turn is gone, and providers
+        reject those — every later turn in that conversation would fail.
+        """
+        kept: list[dict[str, Any]] = []
+        opened: int | None = None  # index of the assistant message still owed an answer
+        owing: set[str] = set()
+        for message in messages:
+            role = message.get("role")
+            if role == "assistant" and message.get("tool_calls"):
+                opened = len(kept)
+                owing = {str(call.get("id")) for call in message["tool_calls"]}
+                kept.append(message)
+            elif role == "tool":
+                if str(message.get("tool_call_id")) in owing:
+                    owing.discard(str(message.get("tool_call_id")))
+                    kept.append(message)
+            else:
+                if opened is not None and owing:
+                    del kept[opened:]  # unanswered call: drop it with its partial results
+                opened, owing = None, set()
+                kept.append(message)
+        if opened is not None and owing:
+            del kept[opened:]
+        return kept
+
+    def _append_tool_message(self, call: ToolCall, result: ToolResult) -> None:
+        """Append a tool result, restating the call when the history was swapped.
+
+        A conversation tool replaces ``self.messages`` mid-turn, so the assistant
+        message this result answers is gone; without it the provider rejects the
+        orphan ``tool`` message and the resumed conversation breaks for good.
+        """
+        index = len(self.messages) - 1
+        while index >= 0 and self.messages[index].get("role") == "tool":
+            index -= 1
+        answered = {str(c.get("id")) for c in self.messages[index].get("tool_calls") or []} if index >= 0 else set()
+        if call.id not in answered:
+            self.messages.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {"name": call.name, "arguments": call.arguments},
+                        }
+                    ],
+                }
+            )
+        self.messages.append(self._tool_message(call, result))
 
     # ------------------------------------------------------------------ helpers
     def history_snapshot(self) -> list[dict[str, Any]]:

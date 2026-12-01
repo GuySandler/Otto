@@ -518,3 +518,23 @@ def test_system_prompt_carries_the_users_name(tmp_path):
     system = session.messages[0]["content"]
     assert "The user's name is Guy Sandler" in system
     assert "sign drafted email" in system
+
+
+def test_thinking_none_disables_reasoning_in_the_request(tmp_path):
+    """The UI's "Thinking: none" must reach the gateway as a template switch.
+
+    Sending ``reasoning_effort: ""`` is rejected, and leaving the configured
+    ``reasoning_effort: low`` in place still spends reasoning tokens — the only
+    thing that switches a thinking model off is ``enable_thinking: false``.
+    """
+    session, _ = make_session(tmp_path)
+
+    session.config.reasoning_effort = ""
+    assert session._llm_extra() == {}
+
+    session.config.reasoning_effort = "low"
+    assert session._llm_extra() == {"reasoning_effort": "low"}
+
+    for value in ("none", "NONE", "off"):
+        session.config.reasoning_effort = value
+        assert session._llm_extra() == {"chat_template_kwargs": {"enable_thinking": False}}

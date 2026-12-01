@@ -480,26 +480,74 @@ async def test_slack_call_requires_a_token(settings):
         await SlackClient(settings).channels()
 
 
-async def test_slack_resolve_channel_by_name(monkeypatch, slack):
+async def test_slack_resolve_channel_prefers_the_users_own_channels(monkeypatch, slack):
+    """A private channel lives in users.conversations, not in the workspace directory."""
+
     def handler(method, payload):
-        assert method == "conversations.list"
-        return {
-            "ok": True,
-            "channels": [
-                {"id": "C0GENERAL", "name": "general", "num_members": 12, "topic": {"value": "hi"}},
-                {"id": "C0DESIGN", "name": "design", "is_private": True},
-            ],
-        }
+        if method == "users.conversations":
+            return {
+                "ok": True,
+                "channels": [
+                    {"id": "C0GENERAL", "name": "general", "num_members": 12, "topic": {"value": "hi"}},
+                    {"id": "C0SECRET", "name": "secret-plans", "is_private": True},
+                ],
+            }
+        if method == "conversations.list":
+            return {"ok": True, "channels": [{"id": "C0WIDE", "name": "workspace-wide"}]}
+        raise AssertionError(f"unexpected method {method}")
 
     calls = _patch_call(monkeypatch, handler)
     assert await slack.resolve_channel("general") == "C0GENERAL"
     assert await slack.resolve_channel("#General") == "C0GENERAL"
+    assert await slack.resolve_channel("secret-plans") == "C0SECRET"
     assert await slack.resolve_channel("C0ABCDEF1") == "C0ABCDEF1"
-    assert calls[-1]["method"] == "conversations.list"
+    # the workspace directory is never touched while the name is in the membership
+    assert [c["method"] for c in calls].count("conversations.list") == 0
+
+    # a spoken-typo resolves instead of failing: one unambiguous near match is enough
+    assert await slack.resolve_channel("gerenal") == "C0GENERAL"
 
     with pytest.raises(IntegrationError) as excinfo:
-        await slack.resolve_channel("gerenal")
-    assert "#general" in str(excinfo.value)
+        await slack.resolve_channel("zzz-nothing-like-this")
+    assert "not found" in str(excinfo.value)
+
+
+async def test_slack_resolve_channel_ignores_spaces(monkeypatch, slack):
+    """People say "the guys" for #theguys — the separator must not matter."""
+
+    def handler(method, payload):
+        if method == "users.conversations":
+            return {"ok": True, "channels": [{"id": "C0GUYS", "name": "theguys"}]}
+        raise AssertionError(f"unexpected method {method}")
+
+    _patch_call(monkeypatch, handler)
+    for spoken in ("the guys", "The Guys!", "#the guys", "theguys", "TH E GUYS"):
+        assert await slack.resolve_channel(spoken) == "C0GUYS"
+
+
+async def test_slack_resolve_channel_suggests_candidates_when_lost(monkeypatch, slack):
+    def handler(method, payload):
+        if method in ("users.conversations", "conversations.list"):
+            return {"ok": True, "channels": [{"id": "C0GUYS", "name": "theguys"}]}
+        raise AssertionError(f"unexpected method {method}")
+
+    _patch_call(monkeypatch, handler)
+    with pytest.raises(IntegrationError) as excinfo:
+        await slack.resolve_channel("zzz-nothing")
+    assert "not found" in str(excinfo.value)
+
+
+async def test_slack_resolve_channel_normalises_a_spoken_name(monkeypatch, slack):
+    """"Money Laundering" is how a person says #money-laundering."""
+
+    def handler(method, payload):
+        if method == "users.conversations":
+            return {"ok": True, "channels": [{"id": "C08XX", "name": "money-laundering", "is_private": True}]}
+        raise AssertionError(f"unexpected method {method}")
+
+    _patch_call(monkeypatch, handler)
+    for spoken in ("Money Laundering", "money_laundering", "#MONEY  laundering", "money-laundering"):
+        assert await slack.resolve_channel(spoken) == "C08XX"
 
 
 async def test_slack_history_resolves_user_names_oldest_first(monkeypatch, slack):
@@ -509,20 +557,19 @@ async def test_slack_history_resolves_user_names_oldest_first(monkeypatch, slack
             assert payload["limit"] == 5
             return {
                 "ok": True,
+                "has_more": False,
                 "messages": [  # Slack returns newest first
                     {"ts": "1700000002.000200", "user": "U2", "text": "newer", "thread_ts": "1700000002.000200", "replies": [{"user": "U1"}, {"user": "U3"}]},
                     {"ts": "1700000001.000100", "subtype": "bot_message", "text": "   "},
                     {"ts": "1700000000.000100", "user": "U1", "text": "older"},
                 ],
             }
-        if method == "users.list":
-            return {
-                "ok": True,
-                "members": [
-                    {"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah Chen"}},
-                    {"id": "U2", "name": "tom", "profile": {"real_name": "Tom Ruiz"}},
-                ],
+        if method == "users.info":
+            members = {
+                "U1": {"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah Chen"}},
+                "U2": {"id": "U2", "name": "tom", "profile": {"real_name": "Tom Ruiz"}},
             }
+            return {"ok": True, "member": members[payload["user"]]}
         raise AssertionError(f"unexpected method {method}")
 
     calls = _patch_call(monkeypatch, handler)
@@ -535,9 +582,108 @@ async def test_slack_history_resolves_user_names_oldest_first(monkeypatch, slack
     assert messages[1]["replies"] == 2
     assert messages[1]["thread_ts"] == "1700000002.000200"
     assert messages[0]["permalink"] == "https://slack.com/archives/C0GENERAL/p1700000000000100"
-    # users.list is cached: a second history call must not re-fetch it
+    # only the authors we saw are looked up (never the whole workspace), and only once
+    assert [c["method"] for c in calls].count("users.info") == 2
     await slack.history("C0GENERAL", limit=5)
-    assert [c["method"] for c in calls].count("users.list") == 1
+    assert [c["method"] for c in calls].count("users.info") == 2
+
+
+async def test_slack_history_pages_past_the_999_cap(monkeypatch, slack):
+    pages = [
+        {
+            "ok": True,
+            "has_more": True,
+            "response_metadata": {"next_cursor": "cur2"},
+            "messages": [{"ts": "1700000002.000200", "user": "U1", "text": "second"}],
+        },
+        {
+            "ok": True,
+            "has_more": False,
+            "response_metadata": {"next_cursor": ""},
+            "messages": [{"ts": "1700000001.000100", "user": "U1", "text": "first"}],
+        },
+    ]
+
+    def handler(method, payload):
+        if method == "conversations.history":
+            if payload.get("cursor") == "cur2":
+                return pages[1]
+            assert payload["limit"] == 2
+            return pages[0]
+        if method == "users.info":
+            return {"ok": True, "member": {"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah"}}}
+        raise AssertionError(f"unexpected method {method}")
+
+    calls = _patch_call(monkeypatch, handler)
+    messages = await slack.history("C0GENERAL", limit=2)
+    assert [m["text"] for m in messages] == ["first", "second"]
+    assert [c["method"] for c in calls].count("conversations.history") == 2
+
+
+async def test_slack_history_applies_the_time_window_client_side(monkeypatch, slack):
+    """The window must not depend on Slack's `oldest` filter (it intermittently
+    returns an empty first page), so we walk newest → oldest and cut locally."""
+    seen: list[dict] = []
+
+    def handler(method, payload):
+        if method == "conversations.history":
+            seen.append(payload)
+            if payload.get("cursor") == "older":
+                return {
+                    "ok": True,
+                    "has_more": False,
+                    "messages": [{"ts": "1600000000.000100", "user": "U1", "text": "ancient"}],
+                }
+            return {
+                "ok": True,
+                "has_more": True,
+                "response_metadata": {"next_cursor": "older"},
+                "messages": [
+                    {"ts": "1700000002.000200", "user": "U1", "text": "inside"},
+                    {"ts": "1699999990.000100", "user": "U1", "text": "just before"},
+                ],
+            }
+        if method == "users.info":
+            return {"ok": True, "member": {"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah"}}}
+        raise AssertionError(f"unexpected method {method}")
+
+    _patch_call(monkeypatch, handler)
+    messages = await slack.history("C0GENERAL", limit=50, oldest=1700000000)
+
+    assert [m["text"] for m in messages] == ["inside"]
+    assert "oldest" not in seen[0]  # never delegated to Slack
+    # it stopped as soon as a page crossed the boundary (no pointless third page)
+    assert len(seen) == 1
+
+
+async def test_slack_retries_once_when_rate_limited(settings):
+    responses = [
+        httpx.Response(429, headers={"Retry-After": "0"}, json={"ok": False, "error": "ratelimited"}),
+        httpx.Response(200, json={"ok": True, "messages": [], "has_more": False}),
+    ]
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    slack = SlackClient(settings)
+    slack._http = httpx.AsyncClient(transport=httpx.MockTransport(transport_handler))
+    try:
+        assert await slack.history("C0GENERAL", limit=1) == []
+    finally:
+        await slack.aclose()
+    assert responses == []
+
+
+def test_slack_client_is_shared_per_token(settings):
+    from otto.integrations import reset_shared_clients, shared_slack_client
+
+    reset_shared_clients()
+    try:
+        first = shared_slack_client(settings, "xoxp-same")
+        assert shared_slack_client(settings, "xoxp-same") is first
+        assert shared_slack_client(settings, "xoxp-other") is not first
+    finally:
+        reset_shared_clients()
 
 
 async def test_slack_search_flattens_matches(monkeypatch, slack):
@@ -559,8 +705,8 @@ async def test_slack_search_flattens_matches(monkeypatch, slack):
                     ]
                 },
             }
-        if method == "users.list":
-            return {"ok": True, "members": [{"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah Chen"}}]}
+        if method == "users.info":
+            return {"ok": True, "member": {"id": "U1", "name": "sarah", "profile": {"real_name": "Sarah Chen"}}}
         raise AssertionError(f"unexpected method {method}")
 
     _patch_call(monkeypatch, handler)

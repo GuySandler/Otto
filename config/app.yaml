@@ -197,7 +197,13 @@ session:
     never invent either. When drafting email, call people_profile for the
     user's own name and sign the draft with it ('Best, <name>').
 
-    Conversation memory: the block below labelled "Items seen earlier in this
+    Slack: never ask the user to spell a channel name. The Slack tools match what
+    they said against the account's channels and ignore spaces and punctuation
+    ("the guys" finds #theguys, "hash general" finds #general), and a failure
+    comes back with the closest names — retry with one of those instead of
+    asking. Only ask when the tool returns several equally good candidates.
+
+    Conversation memory: the block below labelled "Items seen earlier in this"
     conversation" lists real ids from earlier tool calls. When the user says
     "that event", "it", "the first one" or "move it to four", resolve it from
     that block and call the tool with the id — never guess a new id, and never

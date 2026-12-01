@@ -77,8 +77,9 @@ const BARGE_IN_GAP_MULTIPLIER = 1.35; // …and synthesis gaps a bit less — bu
 const BARGE_IN_GUARD_MS = 300; // ignore the first 300 ms of playback: Otto's own tail reaches the mic
 const ENDPOINT_FLOOR_RATIO = 1.25; // ...and never "silent" until we are this close to the room's floor
 const MAX_UTTERANCE_MS = 120000; // dictation length — a turn always ends, even if the levels never settle
-const SILENCE_GROWTH_MS_PER_S = 70; // every second spoken grows the pause budget by this…
-const SILENCE_BUDGET_MAX_MS = 2600; // …but never past here — a real stop must still end the turn
+const SILENCE_GROWTH_MS_PER_S = 95; // every second spoken grows the pause budget by this…
+const SILENCE_PAUSE_MS = 220; // …and every pause we already survived in this turn grows it by this
+const SILENCE_BUDGET_MAX_MS = 3200; // …but never past here — a real stop must still end the turn
 const NOISE_FLOOR_FREEZE_MS = 300; // the room is not re-learned for this long after a turn closes
 const PLAYBACK_TAIL_FREEZE_MS = 350; // nor for this long after Otto's playback stops
 const NOISE_FLOOR_MIN = 0.0006;
@@ -211,7 +212,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   personality: '',
   instruct: '',
   sensitivity: 55,
-  silenceMs: 550,
+  silenceMs: 750,
   interruptMs: 250,
   deviceId: '',
   sendTranscriptText: false,
@@ -253,7 +254,10 @@ function saveSettings() {
 }
 
 function silenceMs() {
-  return clamp(num(settings.silenceMs, 550), 200, 2000);
+  const stored = num(settings.silenceMs, 750);
+  // 550 was the old default: anyone who never touched the slider still has it in
+  // localStorage, and that is exactly the value that cut slow speakers off.
+  return clamp(stored === 550 ? 750 : stored, 250, 2500);
 }
 
 function interruptMs() {
@@ -914,6 +918,7 @@ class Capture {
     this.speechAcc = 0;
     this.voiceRun = 0; // ms of continuous re-voicing inside an open turn
     this.speechMs = 0; // total voiced ms in this turn — drives the adaptive pause budget
+    this.pauses = 0; // pauses already survived in this turn (slow speech has many)
     this.silenceAcc = 0;
     this.bargeAcc = 0; // ms of continuous speech loud enough to interrupt Otto
     this.floorFreezeUntil = 0;
@@ -1193,7 +1198,12 @@ class Capture {
     if (voiced) {
       this.voiceRun += durationMs;
       this.speechMs += durationMs;
-      if (this.voiceRun >= ENDPOINT_REARM_MS) this.silenceAcc = 0; // speech again: restart the clock
+      if (this.voiceRun >= ENDPOINT_REARM_MS) {
+        // speech again after a gap: that was a thinking pause, not the end of the turn.
+        // Remember it — a person who pauses once will pause again.
+        if (this.silenceAcc >= 120) this.pauses += 1;
+        this.silenceAcc = 0;
+      }
     } else if (rms >= silenceThreshold) {
       this.voiceRun = 0;
       this.silenceAcc = 0; // a dip, not silence: keep the turn open
@@ -1223,7 +1233,8 @@ class Capture {
   silenceBudget() {
     const base = silenceMs();
     const growth = (this.speechMs / 1000) * SILENCE_GROWTH_MS_PER_S;
-    return clamp(base + growth, base, SILENCE_BUDGET_MAX_MS);
+    const pauses = (this.pauses || 0) * SILENCE_PAUSE_MS;
+    return clamp(base + growth + pauses, base, SILENCE_BUDGET_MAX_MS);
   }
 
   beginSpeech() {
@@ -1234,6 +1245,7 @@ class Capture {
     this.speechAcc = 0;
     this.silenceAcc = 0;
     this.speechMs = 0;
+    this.pauses = 0;
     this.voiceRun = 0;
     this.bargeAcc = 0;
     const preroll = this.preroll.slice();
@@ -1249,6 +1261,7 @@ class Capture {
     this.speechAcc = 0;
     this.silenceAcc = 0;
     this.speechMs = 0;
+    this.pauses = 0;
     this.voiceRun = 0;
     this.bargeAcc = 0;
     this.openThreshold = 0;
@@ -1716,13 +1729,10 @@ function applyCapabilities(caps) {
 function configPatch() {
   const patch = { type: 'config' };
   if (settings.model) patch.model = settings.model;
-  patch.reasoning_effort = settings.thinking || '';
+  patch.reasoning_effort = settings.thinking || ''; // "none" disables thinking server-side
   if (settings.voice) patch.voice = settings.voice;
   if (settings.personality) patch.personality = settings.personality;
   if (settings.instruct != null) patch.instruct = settings.instruct;
-  // The server ignores patch fields it does not know: sending interrupt_ms is safe today and
-  // keeps the browser's barge-in window visible in the same place as the rest of the config.
-  patch.interrupt_ms = interruptMs();
   patch.parallel_agents = !!settings.parallelAgents;
   // never ask for the cheaper variant when this model has none
   patch.background_model = app.capabilities.backgroundModel.available && !!settings.backgroundModel;
@@ -1787,7 +1797,8 @@ function finishAssistant(id, message, spoken) {
   if (message || !entry.buffer) entry.buffer = message || entry.buffer;
   entry.body.textContent = entry.buffer;
   entry.node.classList.remove('streaming');
-  for (const node of entry.meta.querySelectorAll('.thinking')) node.remove();
+  // global, not per-entry: a label left on an earlier message id must not stick
+  clearThinking();
   if (spoken === false && entry.buffer) {
     entry.meta.append(el('span', { text: 'text only' }));
   }
@@ -1798,6 +1809,11 @@ function showThinking(id) {
   const entry = assistantEntry(id);
   if (entry.meta.querySelector('.thinking')) return;
   entry.meta.append(el('span', { class: 'thinking', text: 'reasoning…' }));
+}
+
+/** Tool work has its own card — the "reasoning…" line must not sit there for it. */
+function clearThinking() {
+  for (const node of transcriptEl.querySelectorAll('.thinking')) node.remove();
 }
 
 function showCaption(value) {
@@ -2215,23 +2231,100 @@ function renderPreview(preview) {
   return wrap;
 }
 
+/* Tool calls of one stretch of the turn share ONE collapsible row:
+   "2 tool calls · 620 ms · #design: 412 messages…". Each call is a compact line
+   inside, expandable on its own for the payload. */
+let currentToolGroup = null;
+
+function toolGroup() {
+  if (currentToolGroup && currentToolGroup.card === transcriptEl.lastElementChild) {
+    return currentToolGroup;
+  }
+  const card = el('article', { class: 'card tool-group', attrs: { 'data-state': 'running' } });
+  const details = el('details', { class: 'tool-group-details' });
+  const head = el('summary', { class: 'tool-group-head' });
+  const status = el('span', { class: 'tool-status', attrs: { 'aria-hidden': 'true' } });
+  const label = el('span', { class: 'tool-group-label', text: 'tool call' });
+  const preview = el('span', { class: 'tool-preview' });
+  const ms = el('span', { class: 'tool-ms' });
+  head.append(status, label, preview, ms);
+  const body = el('div', { class: 'tool-group-body' });
+  details.append(head, body);
+  card.append(details);
+  currentToolGroup = { card, details, head, status, label, preview, ms, body, calls: [], totalMs: 0, failed: false };
+  appendToLog(card);
+  return currentToolGroup;
+}
+
+function toolLine(group, message, id) {
+  const line = el('details', { class: 'tool-line', attrs: { 'data-state': 'running', 'data-tool-id': id } });
+  const row = el('summary', { class: 'tool-line-head' });
+  row.append(el('span', { class: 'tool-status', attrs: { 'aria-hidden': 'true' } }));
+  row.append(el('span', { class: 'tool-name', text: text(message.name) || 'tool' }));
+  if (message.category) row.append(el('span', { class: 'tool-cat', text: text(message.category) }));
+  const preview = el('span', { class: 'tool-preview', text: previewArgs(message.args) });
+  const ms = el('span', { class: 'tool-ms' });
+  row.append(preview, ms);
+  const body = el('div', { class: 'tool-line-body' });
+  line.append(row, body);
+  group.body.append(line);
+  group.calls.push({ id, ok: null });
+  return { line, body, preview, ms, args: summarizeArgs(message.args) };
+}
+
+function paintToolGroup(group) {
+  const total = group.calls.length;
+  const done = group.calls.filter((call) => call.ok !== null).length;
+  const failed = group.calls.some((call) => call.ok === false);
+  group.label.textContent = `${total} tool call${total === 1 ? '' : 's'}`;
+  group.ms.textContent = group.totalMs > 0 ? `${Math.round(group.totalMs)} ms` : '';
+  group.card.dataset.state = failed ? 'fail' : done === total ? 'ok' : 'running';
+  if (failed) {
+    group.card.dataset.state = 'fail';
+    group.details.open = true;
+  }
+}
+
 function onToolCall(message) {
   const id = text(message.id) || `tool-${++devSeq}`;
-  const card = el('article', {
-    class: 'card tool-card',
-    attrs: { 'data-state': 'running', 'data-tool-id': id },
-  });
-  const head = el('header', { class: 'tool-head' });
-  head.append(el('span', { class: 'tool-status', attrs: { 'aria-hidden': 'true' } }));
-  head.append(el('span', { class: 'tool-name', text: text(message.name) || 'tool' }));
-  if (message.category) head.append(el('span', { class: 'tool-cat', text: text(message.category) }));
-  const ms = el('span', { class: 'tool-ms' });
-  head.append(ms);
-  const args = el('div', { class: 'tool-args', text: summarizeArgs(message.args) });
-  const body = el('div', { class: 'tool-body' });
-  card.append(head, args, body);
-  toolCards.set(id, { card, ms, body });
-  appendToLog(card);
+  const group = toolGroup();
+  const line = toolLine(group, message, id);
+  toolCards.set(id, { group, ...line });
+  paintToolGroup(group);
+  clearThinking();
+}
+
+/** The one-line teaser for a tool row: the interesting argument. */
+function previewArgs(args) {
+  if (!args || typeof args !== 'object') return '';
+  const order = ['channel', 'query', 'days', 'hours', 'limit', 'to', 'subject', 'when', 'name'];
+  const parts = [];
+  for (const key of order) {
+    if (args[key] == null || args[key] === '') continue;
+    const value = String(args[key]);
+    parts.push(key === 'channel' ? value : `${key}=${value}`);
+    if (parts.length === 3) break;
+  }
+  if (!parts.length) {
+    const first = Object.entries(args).find(([, value]) => value != null && typeof value !== 'object');
+    if (first) parts.push(String(first[1]));
+  }
+  return truncate(parts.join(' · '), 64);
+}
+
+/** First meaningful line of a tool summary, for the compact row. */
+function previewResult(summary, ok) {
+  const line = String(summary || '')
+    .split('\n')
+    .map((row) => row.replace(/^[-*\s]+/, '').trim())
+    .find((row) => row.length > 0);
+  if (!line) return ok ? 'done' : 'failed';
+  return truncate(line, 90);
+}
+
+function truncate(value, max) {
+  const flat = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
 
 function onToolResult(message) {
@@ -2244,11 +2337,29 @@ function onToolResult(message) {
   if (!entry) return;
   const stick = shouldStick();
   const ok = message.ok !== false;
-  entry.card.dataset.state = ok ? 'ok' : 'fail';
+  entry.line.dataset.state = ok ? 'ok' : 'fail';
   entry.ms.textContent = message.ms != null ? `${Math.round(num(message.ms))} ms` : '';
-  if (message.display) entry.body.append(renderDisplay(message.display));
-  if (message.summary) entry.card.append(el('p', { class: 'tool-summary', text: text(message.summary) }));
-  if (message.error) entry.card.append(el('div', { class: 'tool-error', text: text(message.error) }));
+  if (entry.args) entry.body.append(el('div', { class: 'tool-args', text: entry.args }));
+  const display = message.display ? renderDisplay(message.display) : null;
+  if (display) entry.body.append(display);
+  if (message.summary) entry.body.append(el('p', { class: 'tool-summary', text: text(message.summary) }));
+  if (message.error) entry.body.append(el('div', { class: 'tool-error', text: text(message.error) }));
+
+  const teaser = message.error || message.summary;
+  if (teaser) {
+    const preview = previewResult(teaser, ok);
+    entry.preview.textContent = preview;
+    if (entry.group) entry.group.preview.textContent = preview;
+  }
+  if (!ok) entry.line.open = true;
+
+  if (entry.group) {
+    const call = entry.group.calls.find((row) => row.id === id);
+    if (call) call.ok = ok;
+    entry.group.totalMs += message.ms != null ? num(message.ms) : 0;
+    paintToolGroup(entry.group);
+  }
+  clearThinking();
   if (stick) scrollLog();
 }
 
@@ -2895,8 +3006,12 @@ async function savePersonality(event) {
 }
 
 function populateSelects() {
+  // "*‑background" variants are what the Background-model toggle routes to; picking
+  // one as the live model would just disable that toggle, so keep them out of the list.
   const models = app.models.length
-    ? app.models.map((model) => ({ value: text(model.id), label: text(model.label) || text(model.id) }))
+    ? app.models
+        .filter((model) => !/-background$/i.test(text(model.id)))
+        .map((model) => ({ value: text(model.id), label: text(model.label) || text(model.id) }))
     : [];
   fillSelect($('set-model'), models, settings.model);
   const thinking = $('set-thinking');
@@ -2909,6 +3024,14 @@ function populateSelects() {
   fillSelect($('set-personality'), personalities, settings.personality);
 
   const voices = app.voices.map((voice) => ({ value: text(voice.id), label: text(voice.id) }));
+  // A voice chosen for another backend (the Qwen presets) does not exist for the
+  // clone-based one; fall back instead of silently showing "<name> (unknown)".
+  const known = voices.map((voice) => voice.value);
+  if (settings.voice && known.length && !known.includes(settings.voice)) {
+    toast(`Voice "${settings.voice}" is not available with this backend — using "${known[0]}"`, 'warn');
+    settings.voice = known[0];
+    saveSettings();
+  }
   fillSelect($('set-voice'), voices, settings.voice);
 
   // Adopt whatever the selects settled on so the first send/ready matches the UI.
@@ -2929,13 +3052,14 @@ function updatePersonalityNote() {
 function applySettingsToUi() {
   $('set-sensitivity').value = String(clamp(num(settings.sensitivity, 55), 0, 100));
   $('sen-value').textContent = String(Math.round(num(settings.sensitivity, 55)));
-  $('set-silence').value = String(clamp(num(settings.silenceMs, 550), 200, 1500));
-  $('silence-value').textContent = `${Math.round(num(settings.silenceMs, 550))} ms`;
+  $('set-silence').value = String(silenceMs());
+  $('silence-value').textContent = `${Math.round(silenceMs())} ms`;
   $('set-interrupt').value = String(clamp(num(settings.interruptMs, 250), 150, 600));
   $('interrupt-value').textContent = `${Math.round(num(settings.interruptMs, 250))} ms`;
   $('set-instruct').value = text(settings.instruct);
   $('set-transcript-text').checked = !!settings.sendTranscriptText;
   $('set-debug').checked = !!settings.debug;
+  $('debug-panel').hidden = !settings.debug;
   $('set-parallel-agents').checked = !!settings.parallelAgents;
   updateBackgroundModelToggle();
   metricsEl.hidden = !settings.debug;
@@ -3072,7 +3196,7 @@ function renderConnections() {
   slackBadge.textContent = slack.team || (slack.configured ? 'Connected' : 'Not connected');
   slackBadge.dataset.state = slack.configured ? 'on' : 'off';
   slackRemoveBtn.hidden = !slack.configured;
-  slackToken.placeholder = slack.configured ? 'Paste a new token to replace' : 'xoxb-…';
+  slackToken.placeholder = slack.configured ? 'Paste a new token to replace' : 'xoxp-… (acts as you) or xoxb-…';
 }
 
 async function copyGoogleRedirect() {
@@ -3140,6 +3264,7 @@ function renderMcp() {
     parts.push(server.ok ? `${label}: ${num(server.tools, 0)} tools` : `${label}: ${text(server.reason) || 'error'}`);
   }
   const strict = app.mcp.strict === true;
+  const refusal = mcp.lastError && mcp.lastError.detail ? text(mcp.lastError.detail) : '';
   if (refusal) {
     mcpNote.textContent = 'Google is connected, but its MCP server is refusing these calls:';
   } else if (mcp.active) {
@@ -3154,7 +3279,6 @@ function renderMcp() {
     mcpNote.textContent = 'Reading mail and managing events needs a working MCP connection.';
   }
 
-  const refusal = mcp.lastError && mcp.lastError.detail ? text(mcp.lastError.detail) : '';
   const detail = refusal || mcp.notices[0] || (failing[0] ? text(failing[0].detail) : '');
   mcpDetail.hidden = !detail;
   mcpDetail.textContent = detail;
@@ -3471,7 +3595,7 @@ function wireUi() {
     onControlChanged({ persistServer: false, pushSocket: false });
   });
   $('set-silence').addEventListener('input', (event) => {
-    settings.silenceMs = clamp(num(event.target.value, 550), 200, 2000);
+    settings.silenceMs = clamp(num(event.target.value, 750), 250, 2500);
     localSilenceOverride = true;
     $('silence-value').textContent = `${Math.round(settings.silenceMs)} ms`;
     onControlChanged({ persistServer: false, pushSocket: false });
@@ -3521,6 +3645,7 @@ function wireUi() {
     settings.debug = event.target.checked;
     saveSettings();
     metricsEl.hidden = !settings.debug;
+    $('debug-panel').hidden = !settings.debug; // session id / mic state / reconnect live here
     renderMetrics();
     console.info(`[otto] debug ${settings.debug ? 'on' : 'off'}`);
   });
@@ -3885,6 +4010,7 @@ function installDevHook() {
       clear(transcriptEl);
       assistantMessages.clear();
       toolCards.clear();
+      currentToolGroup = null;
       confirmCards.clear();
       jobCards.clear();
       jobActivity.unseen = 0;

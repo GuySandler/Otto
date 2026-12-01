@@ -206,6 +206,31 @@ class LunarouteLLM:
         )
 
     # ---------------------------------------------------------------- one-shot
+    def _apply_options(
+        self,
+        body: dict[str, Any],
+        *,
+        model: str,
+        extra_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Merge config/app.yaml's per-model options into a request body.
+
+        Without this a "utility" call (classifier, chunk summary) runs with the
+        gateway's default reasoning budget while the conversation itself runs with
+        ``reasoning_effort: low`` — and a thinking model can spend every output
+        token on reasoning and return an empty message.
+        """
+        options = self.model_options.get(model) or {}
+        body.update(self.extra_body)
+        body.update(options.get("extra_body") or {})
+        if options.get("temperature") is not None:
+            body["temperature"] = float(options["temperature"])
+        if options.get("max_tokens") is not None:
+            body["max_tokens"] = int(options["max_tokens"])
+        if extra_body:
+            body.update(extra_body)
+        return body
+
     async def complete(
         self,
         messages: list[dict[str, Any]],
@@ -214,14 +239,19 @@ class LunarouteLLM:
         max_tokens: int = 16,
         temperature: float = 0.0,
         api_key: str | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> str:
-        body = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": False,
-        }
+        body = self._apply_options(
+            {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "stream": False,
+            },
+            model=model,
+            extra_body=extra_body,
+        )
         async with self._client(api_key) as client:
             try:
                 resp = await client.post("/chat/completions", json=body)

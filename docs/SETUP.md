@@ -143,8 +143,14 @@ Per account, in **Settings → Connections**:
   authorized redirect URI) and save the downloaded JSON as `secrets/google_client.json`. Users then
   click *Connect Google* and consent themselves, so their mail stays theirs. Click-by-click:
   [AUTH.md](AUTH.md).
-* **Slack** — paste a bot token (`xoxb-…`) with the scopes in `.env.example`, or set
-  `SLACK_BOT_TOKEN` server-side. Invite the bot to the channels you care about.
+* **Slack** — paste a token in *Settings → Connections → Slack*. Two modes:
+  * **acts as you** (recommended, `xoxp-…`): create the app from
+    [`slack-app-manifest.yaml`](slack-app-manifest.yaml) — *Create New App → From an app manifest* — install
+    it, and paste the **User OAuth Token**. Reads are bounded by your own access, `slack_search` works
+    (Slack only serves `search.messages` to user tokens), and messages appear as you.
+  * **acts as a bot** (`xoxb-…`): uncomment the bot scopes + `features` in the same manifest, paste the
+    *Bot User OAuth Token* (or set `SLACK_BOT_TOKEN` server-side) and invite the bot to the channels.
+    A bot sees only those channels and cannot search.
 
 Gmail and Calendar run on Google's MCP servers by default (`OTTO_MCP_ENABLED`, `OTTO_MCP_MODE`), with
 a REST fallback when Google's endpoint is down. Details: [MCP.md](MCP.md).
@@ -180,7 +186,7 @@ STT/LLM/TTS, so turn-taking, tools, confirmations, fillers and barge-in are cove
 | `.venv/`, `tts/.venv/` | the two python envs | yes — `./scripts/setup.sh` recreates them |
 | `.env` | your config and secrets | no — it is git-ignored, keep it |
 | `secrets/` | Google OAuth client + cached token (`setup.sh` creates the directory) | `secrets/google_token.json` yes (forces re-consent) |
-| `data/otto.db` | accounts, sessions, per-user tokens | yes — deleting it resets all accounts |
+| `data/otto.db` | accounts, sessions, per-user Google/Slack tokens (**plain text**; the server keeps the file `0600` in a `0700` dir) | yes — deleting it resets all accounts |
 | `data/config.json` | UI-saved model/voice/personality/toggles — outranks `.env` | yes (resets the UI settings) |
 | `data/logs/` | `server.log`, `tts.log` | yes |
 | `voices/*.wav` | voice-clone reference clips | tracked; drop your own here to clone a voice |

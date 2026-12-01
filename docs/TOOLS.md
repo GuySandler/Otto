@@ -50,12 +50,48 @@ Included out of the box (`otto/tools/`):
 | `slack_list_channels`, `slack_read_channel`, `slack_search` | – |
 | `slack_send_message` | ✅ |
 | `people_search`, `people_profile` | – (People API: contact lookup and "who am I" for email sign-offs) |
-| `get_current_time`, `remember`, `recall` | – |
+| `conversation_list` | – (last N saved threads) |
+| `conversation_new` | ✅ spoken + card (the current thread is saved first) |
+| `conversation_resume` | ✅ spoken + card (by title or by anything said in it) |
+| `conversation_end` | ✅ spoken + card, marked dangerous (saved, not deleted) |
+| `get_current_time` | – |
+| `remember`, `recall` | – (per-account notes; `recall` returns the `[id]` of each note) |
+| `update_note` | – (rewrite one note, by id or by unambiguous words) |
+| `forget` | ✅ spoken + card, marked dangerous (by id, or by words; `all=true` clears every match) |
 | `start_background_task`, `list_tasks` | – (detached work) |
 | `delegate_task` | – (only when *Parallel subagents* is on) |
 
+### Slack channels
+
+The Slack tools take the channel **as the user said it** and match it themselves: case, `#`, spaces and
+punctuation are ignored (`"the guys"` → `#theguys`, `"Money Laundering"` → `#money-laundering`), the
+account's own channels are searched first (that is the only place a private channel can come from), and
+one unambiguous near-match is adopted rather than refused. When nothing fits, the error carries the
+closest channel names so the model can retry on its own — it is told never to ask the user to spell a
+channel name.
+
+### Notes and memory
+
+`remember` writes a short note; `recall` reads them back with an `[id]` on each one, and those ids are
+what `update_note` (rewrite) and `forget` (delete, confirmed) take — or a few words from the note when
+the id is not at hand. Notes live per account under `data/notes/<user_id>.json`; an older shared
+`data/notes.json` is adopted by the first account that touches the pad.
+
+### Conversations
+
+Threads autosave per account, so "start a new conversation", "go back to the one about the invoices"
+and "end this conversation" are tool calls rather than UI buttons — each one asks for confirmation
+first (spoken, plus a card) and pushes a notice into the transcript when it happens.
+
 Unconfigured integrations are hidden from the model automatically (no phantom tool calls), and
-the UI shows them as "not connected" in the tool list. `gmail_send` is the one tool that starts
+the UI shows them as "not connected" in the tool list.
+
+`slack_digest` is how "recap the last three days of #design" stays fast: it pages the window
+(newest → oldest, up to 2000 messages), cuts the transcript into ~6 KB chunks, summarises them on
+the session's model (8 at a time), merges the parts, and returns ~150 words. On a 1300-message
+window that is ~30–40 s of work in **one** tool call — compared with dozens of `slack_read_channel`
+calls that would each drag 50 messages into the conversation. Ask for it in a background job if you
+would rather keep talking. `gmail_send` is the one tool that starts
 hidden even with Google connected: the default scope list deliberately omits `gmail.send`, so Otto
 drafts and you press send.
 

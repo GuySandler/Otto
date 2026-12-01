@@ -50,12 +50,10 @@ class Integrations:
     @property
     def slack(self) -> Any:
         if self._slack is None:
-            from .slack import SlackClient
-
             token = None
             if self.users is not None and self.user_id:
                 token = self.users.get_secret(self.user_id, "slack_bot_token")
-            self._slack = SlackClient(self.settings, token=token)
+            self._slack = shared_slack_client(self.settings, token)
         return self._slack
 
     # ------------------------------------------------------------------ status
@@ -79,3 +77,25 @@ class Integrations:
 
 def get_integrations(settings, *, users: Any = None, user_id: str | None = None) -> Integrations:
     return Integrations(settings, users=users, user_id=user_id)
+
+# --------------------------------------------------------------- shared clients
+#: One SlackClient per token, reused across requests. A client carries the HTTP
+#: pool plus the id → name cache; rebuilding it per tool call meant re-resolving
+#: every author (60+ users.list pages in a big workspace) on every single read.
+_SLACK_CLIENTS: dict[str, Any] = {}
+
+
+def shared_slack_client(settings: Any, token: str | None):
+    from .slack import SlackClient
+
+    key = str(token or "")
+    client = _SLACK_CLIENTS.get(key)
+    if client is None:
+        client = SlackClient(settings, token=token)
+        _SLACK_CLIENTS[key] = client
+    return client
+
+
+def reset_shared_clients() -> None:
+    """Drop the cached clients (tests, or after a token changes hands)."""
+    _SLACK_CLIENTS.clear()

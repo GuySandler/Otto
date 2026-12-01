@@ -301,6 +301,8 @@
 /* ------------------------------------------------------------- transcript --- */
 .log-wrap {
   display: grid;
+  width: 100%;
+  min-width: 0;
   max-width: 680px;
   margin: 0 auto;
 }
@@ -309,6 +311,7 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
   padding-bottom: 10px;
 }
 
@@ -433,19 +436,74 @@
 /* ---------------------------------------------------------------- cards ---- */
 .card {
   align-self: stretch;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: rgba(255, 255, 255, 0.03);
 }
 
-/* tool cards */
-.tool-head {
+/* tool calls — one collapsed row per stretch of tool work */
+.tool-group { background: rgba(255, 255, 255, 0.02); }
+.tool-group-head,
+.tool-line-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 11px 13px 0;
+  min-width: 0;
+  padding: 8px 12px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--r-md);
 }
+.tool-group-head::-webkit-details-marker,
+.tool-line-head::-webkit-details-marker { display: none; }
+.tool-group-head:hover,
+.tool-line-head:hover { background: rgba(255, 255, 255, 0.025); }
+.tool-group-head:focus-visible,
+.tool-line-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.tool-group-head::after,
+.tool-line-head::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-right: 1.5px solid var(--faint);
+  border-bottom: 1.5px solid var(--faint);
+  transform: rotate(45deg) translateY(-1px);
+  transition: transform 180ms var(--ease);
+}
+.tool-group-details[open] > .tool-group-head::after,
+.tool-line[open] > .tool-line-head::after { transform: rotate(225deg) translateY(-2px); }
+
+.tool-group-label {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+.tool-group-body { padding: 0 6px 6px; }
+.tool-line { border-top: 1px solid var(--line); }
+.tool-line:first-child { border-top: 0; }
+.tool-line-head { padding: 7px 8px; }
+.tool-line-body { padding: 0 4px 10px; }
+.tool-line-body:empty { display: none; }
+
+.tool-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tool-preview:empty { flex: 0 0 auto; }
+.tool-group-details[open] > .tool-group-head .tool-preview { color: var(--faint); }
+
 .tool-status {
   flex: none;
   width: 6px;
@@ -453,16 +511,25 @@
   border-radius: 50%;
   background: var(--faint);
 }
-.tool-card[data-state="running"] .tool-status { background: var(--accent); animation: pulse-fade 1.1s var(--ease) infinite; }
-.tool-card[data-state="ok"] .tool-status { background: var(--good); }
-.tool-card[data-state="fail"] .tool-status { background: var(--danger); }
+.tool-group[data-state="running"] .tool-group-head .tool-status,
+.tool-line[data-state="running"] .tool-status { background: var(--accent); animation: pulse-fade 1.1s var(--ease) infinite; }
+.tool-group[data-state="ok"] .tool-group-head .tool-status,
+.tool-line[data-state="ok"] .tool-status { background: var(--good); }
+.tool-group[data-state="fail"] .tool-group-head .tool-status,
+.tool-line[data-state="fail"] .tool-status { background: var(--danger); }
 
 .tool-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text);
 }
 .tool-cat {
+  flex: none;
   padding: 1px 6px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.05);
@@ -472,6 +539,7 @@
   color: var(--muted);
 }
 .tool-ms {
+  flex: none;
   margin-left: auto;
   font-family: var(--mono);
   font-size: 10.5px;
@@ -481,25 +549,31 @@
 .tool-ms:empty { display: none; }
 
 .tool-args {
-  padding: 6px 13px 0;
+  padding: 6px 0 0;
   font-family: var(--mono);
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--muted);
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
-.tool-body { padding: 10px 13px 12px; }
+.tool-body { padding: 10px 0 6px; }
 .tool-body:empty { display: none; }
 .tool-summary {
-  padding: 0 13px 12px;
+  margin: 0;
+  padding: 2px 0 6px;
   font-size: 12.5px;
+  line-height: 1.55;
   color: var(--muted);
   overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow: auto;
 }
-.tool-body + .tool-summary,
-.tool-body:not(:empty) + .tool-summary { padding-top: 0; }
 .tool-error {
-  padding: 9px 13px;
+  margin-top: 6px;
+  padding: 9px 10px;
   border-top: 1px solid rgba(217, 141, 146, 0.16);
   font-size: 12.5px;
   color: #e9bfc2;
@@ -958,8 +1032,11 @@
   border: 1px solid rgba(255, 255, 255, 0.28);
   animation: stop-pulse 2.2s var(--ease) infinite;
 }
-/* while Otto is speaking the mic slot becomes the stop control */
-.composer[data-busy="true"] .mic { display: none; }
+/* while Otto talks the stop control joins the mic — it never replaces it, so the
+   mute toggle stays reachable (and visible) at every point in the turn */
+.composer[data-busy="true"] .mic { opacity: 0.55; }
+.composer[data-busy="true"] .mic:hover { opacity: 1; }
+
 
 .hint {
   max-width: 680px;
